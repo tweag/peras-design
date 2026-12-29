@@ -32,7 +32,8 @@ import Peras.Conformance.Generators (
     voteObeyVR1A,
     voteObeyVR1B,
     voteObeyVR2A,
-    voteObeyVR2B
+    voteObeyVR2B,
+    voteObeyVR3
   ),
   actionsSizeScaling,
   genCommitteeMembership,
@@ -53,6 +54,7 @@ import Peras.Conformance.Model (
   checkVotingRules,
   initialModelState,
   newQuora,
+  otherId,
   pref,
   sutId,
   transition,
@@ -69,12 +71,13 @@ import Peras.Numbering (
  )
 import Peras.Prototype.Crypto (mkParty)
 import Peras.Prototype.Trace qualified as Trace
-import Peras.Prototype.Types (inRound, newRound)
+import Peras.Prototype.Types (hashTip, inRound, newRound)
 import Test.QuickCheck (
   Arbitrary (arbitrary),
   choose,
   elements,
   frequency,
+  oneof,
   suchThat,
   tabulate,
  )
@@ -199,13 +202,14 @@ instance Pretty Trace.PerasLog where
     Trace.SelectedBlock{block} -> hang "SelectedBlock:" 2 $ pPrint block
     Trace.NoBlockSelected{} -> "NoBlockSelected"
     Trace.ForgingLogic{} -> "ForgingLogic"
-    Trace.VotingLogic{vr1a, vr1b, vr2a, vr2b} ->
+    Trace.VotingLogic{vr1a, vr1b, vr2a, vr2b, vr3} ->
       hang "VotingLogic:" 2 $
         vcat
           [ "VR-1A =" <+> pPrint vr1a
           , "VR-1B =" <+> pPrint vr1b
           , "VR-2A =" <+> pPrint vr2a
           , "VR-2B =" <+> pPrint vr2b
+          , "VR-3 =" <+> pPrint vr3
           ]
     Trace.DiffuseChain{chain} ->
       hang "DiffuseChain:" 2 $ pPrint chain
@@ -288,8 +292,18 @@ instance StateModel NetworkModel where
     genBadChain = do
       elements allChains `suchThat` (not . null)
         >>= \case
-          block : rest -> (: rest) <$> genMutatedBlock gen block
+          chain@(block : rest) ->
+            oneof
+              [ (: rest) <$> genMutatedBlock gen block
+              , (: chain) <$> genOverweightBlock chain
+              ]
           _ -> error "Impossible."
+    -- A block whose certificate claims a larger boost than it is entitled to.
+    genOverweightBlock chain = do
+      certified <- hash <$> elements (concat allChains)
+      extra <- choose (1, 50)
+      let cert = MkCertificate (max 1 r) certified (fromInteger $ perasB protocol + extra)
+      MkBlock clock otherId (hashTip chain) (Just cert) <$> arbitrary <*> arbitrary <*> arbitrary
     r = inRound clock protocol
 
   shrinkAction _ _ Initial{} = []
@@ -320,11 +334,13 @@ nextVotingState s v gen =
     && (selectionObeyChain gen && selectionObeyAge gen) `implies` (votingBlockHash s == blockHash v)
 
 checkVotingRules' :: GenConstraints -> NodeModel -> Bool
-checkVotingRules' MkGenConstraints{voteObeyVR1A, voteObeyVR1B, voteObeyVR2A, voteObeyVR2B} s' =
-  voteObeyVR1A `implies` Model.vr1A s
-    && voteObeyVR1B `implies` Model.vr1B s
-    || voteObeyVR2A `implies` Model.vr2A s
-      && voteObeyVR2B `implies` Model.vr2B s
+checkVotingRules' MkGenConstraints{voteObeyVR1A, voteObeyVR1B, voteObeyVR2A, voteObeyVR2B, voteObeyVR3} s' =
+  ( voteObeyVR1A `implies` Model.vr1A s
+      && voteObeyVR1B `implies` Model.vr1B s
+      || voteObeyVR2A `implies` Model.vr2A s
+        && voteObeyVR2B `implies` Model.vr2B s
+  )
+    && voteObeyVR3 `implies` Model.vr3 s
  where
   s = backoff s'
 
@@ -346,7 +362,7 @@ monitorCerts :: Monad m => NetworkModel -> NetworkModel -> PostconditionM m ()
 monitorCerts NetworkModel{nodeModel = s} NetworkModel{nodeModel = s'} =
   do
     monitorPost $ tabulate "Certs found or created during fetching (max one per round)" [show $ on (-) (length . allSeenCerts) s' s]
-    unless (null $ newQuora (fromIntegral (perasB (protocol s))) (fromIntegral (perasτ (protocol s))) (allSeenCerts s) (allVotes s')) $
+    unless (null $ newQuora (Model.voteWeight (protocol s)) (fromIntegral (perasB (protocol s))) (fromIntegral (perasτ (protocol s))) (allSeenCerts s) (allVotes s')) $
       monitorPost $
         tabulate "New quorum" [show (fromIntegral (perasτ (protocol s)) :: Integer)]
     monitorPost $ tabulate "Certs on preferred chain (cumulative)" [show $ length $ filter (isJust . certificate) $ pref s']
@@ -361,7 +377,7 @@ monitorVoting net@NetworkModel{nodeModel = s@NodeModel{clock, protocol}} a =
     when (newRound (clock + 1) protocol) $
       do
         monitorPost $ tabulate "Committee member" [show $ snd (sortition net) r | let r = inRound (clock + 1) protocol]
-        monitorPost $ tabulate "VR-1A/1B/2A/2B" [init . tail $ show (Model.vr1A s', Model.vr1B s', Model.vr2A s', Model.vr2B s')]
+        monitorPost $ tabulate "VR-1A/1B/2A/2B/3" [init . tail $ show (Model.vr1A s', Model.vr1B s', Model.vr2A s', Model.vr2B s', Model.vr3 s')]
         monitorPost $ tabulate "Voting rules" [show $ checkVotingRules s']
         monitorPost $ tabulate "Does vote" [show $ maybe 0 (length . snd . fst) $ transition (sortition net) s Tick]
         monitorPost $ tabulate "Rounds (cumulative, rounded down)" [show $ (* 1) . (`div` 1) . (`div` perasU protocol) $ fromIntegral clock]

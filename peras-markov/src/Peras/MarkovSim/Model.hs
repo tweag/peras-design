@@ -71,7 +71,7 @@ instance Monad m => RunModel Prototype.NodeModel (RunMonad m) where
          in
           -- Sadly, we can only test certificates, not votes, and we have to
           -- deal with this mismatch between the state model and the run model.
-          if Prototype.round (Prototype.certPrime $ Prototype.state next) == r
+          if fmap Prototype.round (Prototype.certPrime $ Prototype.state next) == Just r
             then -- There was a quorum.
             runExceptT $ do
               let prob = pureProbabilities False isMember
@@ -108,6 +108,8 @@ project model@Prototype.MkNodeModel{..} =
     s = fromIntegral clock
     r = Prototype.slotToRound protocol clock
     certsSet = Map.keysSet certs
+    -- The Markov model has no notion of a missing certificate.
+    certRound = maybe 0 $ fromIntegral . Prototype.round
     certNext f =
       let
         oldCert = f $ Prototype.state model
@@ -115,7 +117,7 @@ project model@Prototype.MkNodeModel{..} =
        in
         if oldCert == newCert
           then Nothing
-          else Just . fromIntegral $ Prototype.round newCert
+          else Just $ certRound newCert
    in
     ( toPeras protocol def
     , def
@@ -124,12 +126,12 @@ project model@Prototype.MkNodeModel{..} =
         , honest =
             MkChain
               { weight = 1 + fromInteger (Prototype.chainWeight certsSet chainPref)
-              , certPrime = fromIntegral $ Prototype.round certPrime
+              , certPrime = certRound certPrime
               , certPrimeNext = certNext Prototype.certPrime
               , certUltimate = any ((== r) . Prototype.round) certsSet || r == 0
               , certPenultimate = any ((== (r - 1)) . Prototype.round) certsSet || r == 1
               , certAntepenultimate = any ((== (r - 2)) . Prototype.round) certsSet || r == 2
-              , certStar = fromIntegral $ Prototype.round certStar
+              , certStar = certRound certStar
               , certStarNext = certNext Prototype.certStar
               }
         , publicWeight = minBound -- FIXME: Address this later.

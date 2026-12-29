@@ -69,6 +69,8 @@ instance
 ```agda
 record Postulates : Set₁ where
   field
+    VoteWeight : PartyId → RoundNumber → Nat
+    IsCertificate : Certificate → Set
     IsSlotLeader : PartyId → SlotNumber → LeadershipProof → Set
     IsCommitteeMember : PartyId → RoundNumber → MembershipProof → Set
     IsBlockSignature : Block → Signature → Set
@@ -93,6 +95,9 @@ module _ ⦃ _ : Postulates ⦄
     × IsVoteSignature v (signature v)
 ```
 
+Votes are weighted. The weight of a vote is not part of it: it depends on the
+stake of the party that casts it, and every party can compute it.
+
 ### Equivocation relation
 
 Equivocal votes are multiple votes by the same party for the same round.
@@ -105,6 +110,25 @@ data _∻_ : Vote → Vote → Set where
     → votingRound v₁ ≡ votingRound v₂
     → v₁ ≢ v₂
     → v₁ ∻ v₂
+```
+A party has at most one vote per round. Any further vote is ignored, whether it is
+the same vote again or an equivocation.
+
+```agda
+SameVoter : Vote → Vote → Set
+SameVoter v₁ v₂ =
+    creatorId v₁ ≡ creatorId v₂
+  × votingRound v₁ ≡ votingRound v₂
+
+sameVoter : Vote → Vote → Bool
+sameVoter (MkVote r₁ p₁ _ _ _) (MkVote r₂ p₂ _ _ _) = p₁ == p₂ && r₁ == r₂
+
+{-# COMPILE AGDA2HS sameVoter #-}
+
+insertVote : Vote → List Vote → List Vote
+insertVote v vs = if any (sameVoter v) vs then vs else v ∷ vs
+
+{-# COMPILE AGDA2HS insertVote #-}
 ```
 ## Chain
 
@@ -142,6 +166,20 @@ seenInCertificateRound u delta cert (Just seen) =
 
 {-# COMPILE AGDA2HS seenInCertificateRound #-}
 ```
+### Reference round for the end of a cooldown
+
+After a cooldown, voting resumes a multiple of `K` rounds after a reference round:
+the round of the latest certificate on chain, or the bootstrap round if that is
+later. Without either of them voting cannot start.
+
+```agda
+referenceRound : Maybe RoundNumber → Maybe RoundNumber → Maybe RoundNumber
+referenceRound Nothing onChain = onChain
+referenceRound (Just boot) Nothing = Just boot
+referenceRound (Just boot) (Just onChain) = Just (max boot onChain)
+
+{-# COMPILE AGDA2HS referenceRound #-}
+```
 ```agda
 insertCert : Certificate → List Certificate → List Certificate
 insertCert cert [] = cert ∷ []
@@ -168,17 +206,16 @@ module _ ⦃ _ : Hashable Block ⦄
 
   open Hashable ⦃...⦄
 
-  cert₀ : Certificate
-  cert₀ = MkCertificate (MkRoundNumber 0) (MkHash emptyBS) 0
-
   ChainExtends : Hash Block → Certificate → Chain → Set
   ChainExtends h c ch =
     Any (λ block → (hash block ≡ blockRef c))
       (dropWhile (λ block' → (hash block' /= h)) ch)
 
   Extends : Hash Block → Certificate → List Chain → Set
-  Extends h c ch = if (c == cert₀) then ⊤ else Any (ChainExtends h c) ch
+  Extends h c ch = if (blockRef c == MkHash emptyBS) then ⊤ else Any (ChainExtends h c) ch
 ```
+Every block extends the genesis block, whose hash is empty.
+
 The weight of a chain is computed wrt to a set of dangling votes
 ```agda
 module _ ⦃ _ : Hashable Block ⦄
@@ -203,7 +240,9 @@ module _ ⦃ _ : Hashable Block ⦄
 
 ### Chain weight
 
-Each block contributes one plus the largest weight of any certificate for that block.
+Each block contributes one plus the weights of all certificates for that block. A
+block can have several certificates, from different rounds, for example when no
+new block was old enough to vote for in the later round.
 
 ```agda
   weight : Chain → List Certificate → Nat
@@ -220,8 +259,13 @@ Each block contributes one plus the largest weight of any certificate for that b
 
 ### Chain validity
 
+A certificate in a block has to be valid, and it has to carry the right boost.
+Otherwise a corrupt party could give its chain any weight. If `B` changes over
+time, the value for the round of the certificate counts.
+
 ```agda
 module _ ⦃ _ : Hashable Block ⦄
+         ⦃ _ : Params ⦄
          ⦃ _ : Postulates ⦄
          ⦃ _ : Network ⦄
 
@@ -232,6 +276,9 @@ module _ ⦃ _ : Hashable Block ⦄
   open Network ⦃...⦄
 ```
 ```agda
+  ValidCertificate : Certificate → Set
+  ValidCertificate c = IsCertificate c × Certificate.weight c ≡ B
+
   data ValidChain : Chain → Set where
 
     Genesis : ValidChain []
@@ -241,6 +288,7 @@ module _ ⦃ _ : Hashable Block ⦄
       → IsSlotLeader (creatorId b) (slotNumber b) (leadershipProof b)
       → compare (lastSlot c) (slotNumber b) ≡ LT
       → parentBlock b ≡ tipHash c
+      → maybe ⊤ ValidCertificate (certificate b)
       → ValidChain c
       → ValidChain (b ∷ c)
 ```

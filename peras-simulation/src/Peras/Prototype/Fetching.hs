@@ -14,7 +14,7 @@ import Control.Monad (unless, when)
 import Control.Monad.Except (ExceptT (ExceptT), runExceptT)
 import Control.Monad.Trans (lift)
 import Control.Tracer (Tracer, traceWith)
-import Data.Foldable (toList)
+import Data.Foldable (toList, traverse_)
 import Data.Function (on)
 import Data.List (groupBy, maximumBy, nubBy, sortBy)
 import Data.Map (Map)
@@ -22,15 +22,16 @@ import Data.Map as Map (findWithDefault, fromList, fromListWith, keys, keysSet, 
 import Data.Maybe (mapMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set (filter, fromList, notMember, toList, union)
-import Peras.Block (Block (..), Certificate (..), Party (pid))
+import Peras.Block (Block (..), Certificate (..), Party (pid), latestCert)
 import qualified Peras.Block as Block (Block (creatorId, signature, slotNumber), Certificate (weight))
 import Peras.Chain (Chain, Vote (MkVote, blockHash, votingRound))
 import qualified Peras.Chain as Vote (Vote (creatorId, votingRound))
+import Peras.Conformance.Model (validCertificates, voteWeight)
 import Peras.Crypto (hash)
 import Peras.Numbering (SlotNumber)
 import Peras.Prototype.Crypto (createSignedCertificate)
 import Peras.Prototype.Trace (PerasLog (..))
-import Peras.Prototype.Types (PerasParams (..), PerasResult, PerasState (..), genesisCert)
+import Peras.Prototype.Types (PerasParams (..), PerasResult, PerasState (..), VotingWeight)
 import Prelude hiding (round)
 
 -- At the beginning of each slot.
@@ -44,7 +45,7 @@ fetching ::
   [Chain] ->
   [Vote] ->
   m (PerasResult ())
-fetching tracer MkPerasParams{..} party stateVar slot newChains newVotes =
+fetching tracer params@MkPerasParams{..} party stateVar slot newChains newVotes =
   runExceptT $ do
     MkPerasState{..} <- lift $ readTVarIO stateVar
 
@@ -56,7 +57,12 @@ fetching tracer MkPerasParams{..} party stateVar slot newChains newVotes =
         -- NB: The first chain or vote is considered to be unequivocated
         --     and all subsequent matches are considered to be equivocated.
         newVotes' = Set.fromList $ nubBy isEquivocatedVote newVotes
-        newChains' = Set.fromList $ nubBy isEquivocatedChain $ filter (not . flip any (Set.toList chains) . isEquivocatedChain) newChains
+        newChains' =
+          Set.fromList
+            . nubBy isEquivocatedChain
+            . filter (not . flip any (Set.toList chains) . isEquivocatedChain)
+            -- A chain is invalid if a certificate in it has the wrong boost.
+            $ filter (validCertificates params) newChains
 
     -- 2. Add any new chains in Cnew to C, add any new certificates contained in chains in Cnew to Certs.
     let chains' = chains `Set.union` newChains'
@@ -68,7 +74,7 @@ fetching tracer MkPerasParams{..} party stateVar slot newChains newVotes =
     let equivocatedVote v = any (isEquivocatedVote v) votes
         unequivocatedVotes = Set.filter (not . equivocatedVote) newVotes'
         votes' = votes `Set.union` unequivocatedVotes
-        newQuora = findNewQuora (fromIntegral perasτ) (Map.keysSet certsOldAndReceived) votes'
+        newQuora = findNewQuora (voteWeight params) (fromIntegral perasτ) (Map.keysSet certsOldAndReceived) votes'
     certsCreated <- ExceptT $ sequence <$> mapM (createSignedCertificate (fromIntegral perasB) party) newQuora
     let certs' = certsOldAndReceived `Map.union` Map.fromList ((,slot) <$> certsCreated)
     unless (null certsCreated) . lift $ traceWith tracer (NewCertificatesFromQuorum (pid party) certsCreated)
@@ -86,8 +92,8 @@ fetching tracer MkPerasParams{..} party stateVar slot newChains newVotes =
     --
     -- FIXME: If there are equivocations because of adversarial action, then there could be a tie
     -- for the certificate seen with the highest round.
-    let certPrime' = maximumBy (compare `on` round) $ genesisCert : keys certs'
-    when (certPrime' /= certPrime) . lift $ traceWith tracer (NewCertPrime (pid party) certPrime')
+    let certPrime' = latestCert $ keys certs'
+    when (certPrime' /= certPrime) . lift $ traverse_ (traceWith tracer . NewCertPrime (pid party)) certPrime'
 
     -- 6. Set cert* to the certificate with the highest round number on Cpref.
     --
@@ -96,8 +102,8 @@ fetching tracer MkPerasParams{..} party stateVar slot newChains newVotes =
     -- b) Any certificate that references a block in C_pref.
     -- (Recall that certificates are not unconditionally included in blocks.)
     -- Here we adopt the first interpretation.
-    let certStar' = maximumBy (compare `on` round) $ genesisCert : mapMaybe certificate chainPref'
-    when (certStar' /= certStar) . lift $ traceWith tracer (NewCertStar (pid party) certStar')
+    let certStar' = latestCert $ mapMaybe certificate chainPref'
+    when (certStar' /= certStar) . lift $ traverse_ (traceWith tracer . NewCertStar (pid party)) certStar'
 
     -- Update the variables in the state.
     lift . atomically . modifyTVar' stateVar $ \state ->
@@ -136,18 +142,15 @@ extractNewCertificates certs =
 chainWeight :: Set Certificate -> Chain -> Integer
 chainWeight certs blocks =
   let
-    -- A block receives at most one boost, even across certification rounds.
-    certifiedWeights = Map.fromListWith max [(blockRef cert, Block.weight cert) | cert <- toList certs]
+    -- The boosts of a block certified in several rounds add up.
+    certifiedWeights = Map.fromListWith (+) [(blockRef cert, Block.weight cert) | cert <- toList certs]
     certificateBoost block = Map.findWithDefault 0 (hash block) certifiedWeights
    in
     fromIntegral (length blocks) + sum (fromIntegral . certificateBoost <$> blocks)
 
 -- Find quora of votes that don't already have certificates.
---
--- FIXME: The `Vote` type does not record the weight of the vote, but this needs
--- to be accounted for when determining a quorum.
-findNewQuora :: Int -> Set Certificate -> Set Vote -> [Set Vote]
-findNewQuora quorum priorCerts votes =
+findNewQuora :: (Vote -> VotingWeight) -> VotingWeight -> Set Certificate -> Set Vote -> [Set Vote]
+findNewQuora weightOf quorum priorCerts votes =
   let
     -- A vote and a certificate certify the same block in the same round.
     sameCertification MkVote{votingRound, blockHash} MkCertificate{round, blockRef} =
@@ -163,5 +166,5 @@ findNewQuora quorum priorCerts votes =
     -- Uncertified votes grouped by round and the block being voted for.
     votesGrouped = groupBy sameVoting $ sortBy orderVoting notAlreadyCertified -- FIXME: We could use a map-reduce operation here.
    in
-    -- Discard the sets of votes that are smaller than the quorum size.
-    Set.fromList <$> filter ((>= quorum) . length) votesGrouped
+    -- Discard the sets of votes that weigh less than the quorum.
+    Set.fromList <$> filter ((>= quorum) . sum . fmap weightOf) votesGrouped

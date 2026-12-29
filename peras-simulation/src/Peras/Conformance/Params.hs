@@ -21,15 +21,19 @@ data PerasParams = MkPerasParams
   , perasR :: Integer
   , perasK :: Integer
   , perasL :: Integer
+  , perasLmax :: Integer
   , perasτ :: Integer
+  , perasRboot :: Maybe Integer
   , perasB :: Integer
   , perasT :: Integer
   , perasΔ :: Integer
+  , perasWeights :: [(Integer, Integer)]
   }
   deriving (Eq, Generic, Show)
 
 defaultPerasParams :: PerasParams
-defaultPerasParams = MkPerasParams 20 200 10 17 10 3 10 15 5
+defaultPerasParams =
+  MkPerasParams 20 200 10 17 10 200 3 (Just 1) 10 15 5 []
 
 instance FromJSON PerasParams where
   parseJSON =
@@ -39,10 +43,13 @@ instance FromJSON PerasParams where
       perasR <- o A..: "R"
       perasK <- o A..: "K"
       perasL <- o A..: "L"
+      perasLmax <- o A..: "Lmax"
       perasτ <- o A..: "τ"
+      perasRboot <- o A..:? "Rboot"
       perasB <- o A..: "B"
       perasT <- o A..: "T"
       perasΔ <- o A..: "Δ"
+      perasWeights <- o A..:? "weights" A..!= []
       pure MkPerasParams{..}
 
 instance ToJSON PerasParams where
@@ -53,10 +60,13 @@ instance ToJSON PerasParams where
       , "R" A..= perasR
       , "K" A..= perasK
       , "L" A..= perasL
+      , "Lmax" A..= perasLmax
       , "τ" A..= perasτ
+      , "Rboot" A..= perasRboot
       , "B" A..= perasB
       , "T" A..= perasT
       , "Δ" A..= perasΔ
+      , "weights" A..= perasWeights
       ]
 
 -- FIXME: What are the actual values of T_heal, T_CQ, and T_CP?

@@ -13,13 +13,13 @@ module Peras.Conformance.Model where
 
 import Control.Monad (guard)
 import Numeric.Natural (Natural)
-import Peras.Block (Block (MkBlock, bodyHash, certificate, creatorId, leadershipProof, parentBlock, signature, slotNumber), Certificate (MkCertificate, blockRef, round, weight), PartyId, tipHash)
-import Peras.Chain (Chain, Vote (MkVote, blockHash, votingRound), certsFromChain, insertCert, lastSlot, seenInCertificateRound)
-import Peras.Conformance.Params (PerasParams (MkPerasParams, perasA, perasB, perasK, perasL, perasR, perasU, perasΔ, perasτ), defaultPerasParams)
+import Peras.Block (Block (MkBlock, bodyHash, certificate, creatorId, leadershipProof, parentBlock, signature, slotNumber), Certificate (MkCertificate, blockRef, round, weight), PartyId, latestCert, tipHash)
+import Peras.Chain (Chain, Vote (MkVote, blockHash, votingRound), certsFromChain, insertCert, insertVote, lastSlot, referenceRound, seenInCertificateRound)
+import Peras.Conformance.Params (PerasParams (MkPerasParams, perasA, perasB, perasK, perasL, perasLmax, perasR, perasRboot, perasU, perasWeights, perasΔ, perasτ), defaultPerasParams)
 import Peras.Crypto (Hash (MkHash), Hashable (hash), emptyBS)
 import Peras.Foreign (checkLeadershipProof, checkSignedBlock, checkSignedVote, createLeadershipProof, createMembershipProof, createSignedBlock, createSignedVote, mkParty)
-import Peras.Numbering (RoundNumber (getRoundNumber), SlotNumber (getSlotNumber), nextRound, nextSlot, slotInRound, slotToRound)
-import Peras.Util (comparing, decP, decS, eqDec, ge, gt, isYes, maximumBy, maybeToList)
+import Peras.Numbering (RoundNumber (MkRoundNumber, getRoundNumber), SlotNumber (getSlotNumber), nextRound, nextSlot, slotInRound, slotToRound)
+import Peras.Util (decP, decS, eqDec, ge, isYes, maximumBy, maybeToList)
 
 import Control.Monad.Identity
 import Data.Function (on)
@@ -49,9 +49,6 @@ genesisHash = MkHash emptyBS
 
 genesisChain :: Chain
 genesisChain = []
-
-genesisCert :: Certificate
-genesisCert = MkCertificate 0 genesisHash 0
 
 sutId :: PartyId
 sutId = 1
@@ -125,22 +122,14 @@ data NodeModel = NodeModel
 rFromSlot :: NodeModel -> RoundNumber
 rFromSlot s = slotToRound (protocol s) (clock s)
 
-cert' :: NodeModel -> Certificate
-cert' s =
-  maximumBy
-    genesisCert
-    (comparing (\r -> round r))
-    (allSeenCerts s)
+cert' :: NodeModel -> Maybe Certificate
+cert' s = latestCert (allSeenCerts s)
 
 pref :: NodeModel -> Chain
 pref s = preferredChain (protocol s) (allSeenCerts s) (allChains s)
 
-certS :: NodeModel -> Certificate
-certS s =
-  maximumBy
-    genesisCert
-    (comparing (\r -> round r))
-    (certsFromChain (pref s))
+certS :: NodeModel -> Maybe Certificate
+certS s = latestCert (certsFromChain (pref s))
 
 certificateFirstSeen ::
   NodeModel -> Certificate -> Maybe SlotNumber
@@ -164,20 +153,16 @@ testParams =
     1
     1
     1
+    (perasLmax defaultPerasParams)
     1
+    (Just 1)
     (perasB defaultPerasParams)
     0
     0
+    (perasWeights defaultPerasParams)
 
 initialModelState :: NodeModel
-initialModelState =
-  NodeModel
-    1
-    testParams
-    [genesisChain]
-    []
-    [genesisCert]
-    [(genesisCert, 0)]
+initialModelState = NodeModel 1 testParams [genesisChain] [] [] []
 
 chainExtends :: Hash Block -> Certificate -> Chain -> Bool
 chainExtends h c =
@@ -186,20 +171,22 @@ chainExtends h c =
 
 extends :: Hash Block -> Certificate -> [Chain] -> Bool
 extends h cert chain =
-  if cert == genesisCert
+  if blockRef cert == genesisHash
     then True
     else any (chainExtends h cert) chain
 
+votingChain :: NodeModel -> Chain
+votingChain s =
+  filter
+    ( \case
+        b ->
+          getSlotNumber (slotNumber b) + perasL (protocol s)
+            < getSlotNumber (clock s)
+    )
+    (pref s)
+
 votingBlockHash :: NodeModel -> Hash Block
-votingBlockHash s =
-  tipHash
-    . filter
-      ( \case
-          b ->
-            getSlotNumber (slotNumber b) + perasL (protocol s)
-              <= getSlotNumber (clock s)
-      )
-    $ pref s
+votingBlockHash s = tipHash (votingChain s)
 
 addChain' :: NodeModel -> Chain -> NodeModel
 addChain' s c =
@@ -215,10 +202,21 @@ addChain' s c =
         (certsFromChain c)
     )
 
+voteWeight :: PerasParams -> Vote -> Natural
+voteWeight params v =
+  case lookup (voterId v) (perasWeights params) of
+    Just w -> fromIntegral w
+    Nothing -> 1
+
 newQuora ::
-  Natural -> Natural -> [Certificate] -> [Vote] -> [Certificate]
-newQuora _ _ _ [] = []
-newQuora boost quorum priorCerts (vote : votes) =
+  (Vote -> Natural) ->
+  Natural ->
+  Natural ->
+  [Certificate] ->
+  [Vote] ->
+  [Certificate]
+newQuora _ _ _ _ [] = []
+newQuora weightOf boost quorum priorCerts (vote : votes) =
   if not
     ( any
         ( \cert ->
@@ -226,21 +224,23 @@ newQuora boost quorum priorCerts (vote : votes) =
         )
         priorCerts
     )
-    && intToInteger
-      ( length
-          ( filter
-              ( \vote' ->
-                  votingRound vote == votingRound vote'
-                    && blockHash vote == blockHash vote'
-              )
-              votes
+    && sum
+      ( map
+          weightOf
+          ( vote
+              : filter
+                ( \vote' ->
+                    votingRound vote == votingRound vote'
+                      && blockHash vote == blockHash vote'
+                )
+                votes
           )
-          + 1
       )
-      >= fromIntegral quorum
+      >= quorum
     then
       MkCertificate (votingRound vote) (blockHash vote) boost
         : newQuora
+          weightOf
           boost
           quorum
           ( MkCertificate (votingRound vote) (blockHash vote) boost
@@ -256,6 +256,7 @@ newQuora boost quorum priorCerts (vote : votes) =
           )
     else
       newQuora
+        weightOf
         boost
         quorum
         priorCerts
@@ -271,6 +272,7 @@ newQuora boost quorum priorCerts (vote : votes) =
 certsFromQuorum :: NodeModel -> [Certificate]
 certsFromQuorum s =
   newQuora
+    (voteWeight (protocol s))
     (fromIntegral (perasB (protocol s)))
     (fromIntegral (perasτ (protocol s)))
     (allSeenCerts s)
@@ -282,7 +284,7 @@ addVote' s v =
     (clock s)
     (protocol s)
     (allChains s)
-    (v : allVotes s)
+    (insertVote v (allVotes s))
     ( foldr
         insertCert
         (allSeenCerts s)
@@ -291,7 +293,7 @@ addVote' s v =
                 (clock s)
                 (protocol s)
                 (allChains s)
-                (v : allVotes s)
+                (insertVote v (allVotes s))
                 (allSeenCerts s)
                 (certSeenSlots s)
             )
@@ -305,7 +307,7 @@ addVote' s v =
                 (clock s)
                 (protocol s)
                 (allChains s)
-                (v : allVotes s)
+                (insertVote v (allVotes s))
                 (allSeenCerts s)
                 (certSeenSlots s)
             )
@@ -319,53 +321,81 @@ hasVoted p r s =
 (===) :: RoundNumber -> RoundNumber -> Bool
 x === y = x == y
 
-vr1A :: NodeModel -> Bool
-vr1A s =
+vr1AFor :: NodeModel -> Maybe Certificate -> Bool
+vr1AFor s Nothing = False
+vr1AFor s (Just cert) =
   decP
-    (rFromSlot s === nextRound (round (cert' s)))
+    (rFromSlot s === nextRound (round cert))
     ( seenInCertificateRound
         (fromIntegral (perasU (protocol s)))
         (fromIntegral (perasΔ (protocol s)))
-        (cert' s)
-        (certificateFirstSeen s (cert' s))
+        cert
+        (certificateFirstSeen s cert)
     )
 
-vr1B' :: NodeModel -> Bool
-vr1B' s = extends (votingBlockHash s) (cert' s) (allChains s)
+vr1A :: NodeModel -> Bool
+vr1A s = vr1AFor s (cert' s)
 
 extendsDec :: Hash Block -> Certificate -> [Chain] -> Bool
 extendsDec h c ch = extends h c ch
 
-vr1B :: NodeModel -> Bool
-vr1B s = extendsDec (votingBlockHash s) (cert' s) (allChains s)
+vr1BFor :: NodeModel -> Maybe Certificate -> Bool
+vr1BFor s Nothing = False
+vr1BFor s (Just cert) =
+  extendsDec (votingBlockHash s) cert (allChains s)
 
-vr2A :: NodeModel -> Bool
-vr2A s =
+vr1B :: NodeModel -> Bool
+vr1B s = vr1BFor s (cert' s)
+
+vr2AFor :: NodeModel -> Maybe Certificate -> Bool
+vr2AFor s Nothing = True
+vr2AFor s (Just cert) =
   ge
     (getRoundNumber (rFromSlot s))
-    (getRoundNumber (round (cert' s)) + perasR (protocol s))
+    (getRoundNumber (round cert) + perasR (protocol s))
 
-vr2B :: NodeModel -> Bool
-vr2B s =
+vr2A :: NodeModel -> Bool
+vr2A s = vr2AFor s (cert' s)
+
+restartRound :: NodeModel -> Maybe RoundNumber
+restartRound s =
+  referenceRound
+    (fmap MkRoundNumber (perasRboot (protocol s)))
+    (fmap (\r -> round r) (certS s))
+
+vr2BFor :: NodeModel -> Maybe RoundNumber -> Bool
+vr2BFor s Nothing = False
+vr2BFor s (Just ref) =
   decP
-    ( gt
-        (getRoundNumber (rFromSlot s))
-        (getRoundNumber (round (certS s)))
-    )
+    (ge (getRoundNumber (rFromSlot s)) (getRoundNumber ref))
     ( eqDec
         ( mod
             (fromIntegral (getRoundNumber (rFromSlot s)))
             (fromIntegral (perasK (protocol s)))
         )
         ( mod
-            (fromIntegral (getRoundNumber (round (certS s))))
+            (fromIntegral (getRoundNumber ref))
             (fromIntegral (perasK (protocol s)))
         )
     )
 
+vr2B :: NodeModel -> Bool
+vr2B s = vr2BFor s (restartRound s)
+
+vr3 :: NodeModel -> Bool
+vr3 s =
+  decP
+    (ge (getSlotNumber (clock s)) (perasL (protocol s)))
+    ( ge
+        (getSlotNumber (lastSlot (votingChain s)) + perasLmax (protocol s))
+        (getSlotNumber (clock s))
+    )
+
 checkVotingRules :: NodeModel -> Bool
 checkVotingRules s =
-  decS (decP (vr1A s) (vr1B s)) (decP (vr2A s) (vr2B s))
+  decP
+    (decS (decP (vr1A s) (vr1B s)) (decP (vr2A s) (vr2B s)))
+    (vr3 s)
 
 checkVoteFromSut :: Vote -> Bool
 checkVoteFromSut (MkVote _ c _ _ _) = c == sutId
@@ -414,9 +444,15 @@ votesInState sutIsVoter = maybeToList . voteInState sutIsVoter
 
 type SutIsSlotLeader = SlotNumber -> Bool
 
-needCert' :: NodeModel -> Bool
-needCert' s =
-  not
+newerThan :: Certificate -> Maybe Certificate -> Bool
+newerThan _ Nothing = True
+newerThan cert (Just onChain) =
+  getRoundNumber (round onChain) < getRoundNumber (round cert)
+
+needCertFor :: NodeModel -> Maybe Certificate -> Maybe Certificate
+needCertFor s Nothing = Nothing
+needCertFor s (Just cert) =
+  if not
     ( any
         ( \c ->
             getRoundNumber (round c) + 2
@@ -425,8 +461,18 @@ needCert' s =
         (allSeenCerts s)
     )
     && getRoundNumber (slotToRound (protocol s) (clock s))
-      <= perasA (protocol s) + getRoundNumber (round (cert' s))
-    && getRoundNumber (round (certS s)) < getRoundNumber (round (cert' s))
+      <= perasA (protocol s) + getRoundNumber (round cert)
+    && newerThan cert (certS s)
+    then Just cert
+    else Nothing
+
+needCert' :: NodeModel -> Maybe Certificate
+needCert' s = needCertFor s (cert' s)
+
+validCertificates :: PerasParams -> Chain -> Bool
+validCertificates params =
+  all (\c -> weight c == fromIntegral (perasB params))
+    . certsFromChain
 
 chainInState :: SutIsSlotLeader -> NodeModel -> Maybe Chain
 chainInState sutIsSlotLeader s =
@@ -440,10 +486,7 @@ chainInState sutIsSlotLeader s =
     guard (checkLeadershipProof (leadershipProof block))
     guard (lastSlot rest < slotNumber block)
     guard (bodyHash block == hash [])
-    guard
-      ( certificate block == Just (cert' s) && needCert' s
-          || certificate block == Nothing && not (needCert' s)
-      )
+    guard (certificate block == needCert' s)
     pure (block : rest)
  where
   rest :: Chain
@@ -454,13 +497,27 @@ chainInState sutIsSlotLeader s =
       (mkParty sutId [] [])
       (clock s)
       (tipHash rest)
-      (if needCert' s then Just (cert' s) else Nothing)
+      (needCert' s)
       (createLeadershipProof (clock s) [mkParty sutId [] []])
       (MkHash emptyBS)
 
 chainsInState :: SutIsSlotLeader -> NodeModel -> [Chain]
 chainsInState sutIsSlotLeader =
   maybeToList . chainInState sutIsSlotLeader
+
+hasEquivocatedBlock :: NodeModel -> Chain -> Bool
+hasEquivocatedBlock s =
+  any
+    ( \block ->
+        any
+          ( any
+              ( \block' ->
+                  slotNumber block == slotNumber block'
+                    && creatorId block == creatorId block'
+              )
+          )
+          (allChains s)
+    )
 
 transition ::
   (SutIsSlotLeader, SutIsVoter) ->
@@ -506,17 +563,20 @@ transition (sutIsSlotLeader, sutIsVoter) s Tick =
             )
             ++ allChains s
         )
-        ( votesInState
-            sutIsVoter
-            ( NodeModel
-                (nextSlot (clock s))
-                (protocol s)
-                (allChains s)
-                (allVotes s)
-                (allSeenCerts s)
-                (certSeenSlots s)
+        ( foldr
+            insertVote
+            (allVotes s)
+            ( votesInState
+                sutIsVoter
+                ( NodeModel
+                    (nextSlot (clock s))
+                    (protocol s)
+                    (allChains s)
+                    (allVotes s)
+                    (allSeenCerts s)
+                    (certSeenSlots s)
+                )
             )
-            ++ allVotes s
         )
         ( foldr
             insertCert
@@ -537,17 +597,20 @@ transition (sutIsSlotLeader, sutIsVoter) s Tick =
                         )
                         ++ allChains s
                     )
-                    ( votesInState
-                        sutIsVoter
-                        ( NodeModel
-                            (nextSlot (clock s))
-                            (protocol s)
-                            (allChains s)
-                            (allVotes s)
-                            (allSeenCerts s)
-                            (certSeenSlots s)
+                    ( foldr
+                        insertVote
+                        (allVotes s)
+                        ( votesInState
+                            sutIsVoter
+                            ( NodeModel
+                                (nextSlot (clock s))
+                                (protocol s)
+                                (allChains s)
+                                (allVotes s)
+                                (allSeenCerts s)
+                                (certSeenSlots s)
+                            )
                         )
-                        ++ allVotes s
                     )
                     (allSeenCerts s)
                     (certSeenSlots s)
@@ -573,17 +636,20 @@ transition (sutIsSlotLeader, sutIsVoter) s Tick =
                         )
                         ++ allChains s
                     )
-                    ( votesInState
-                        sutIsVoter
-                        ( NodeModel
-                            (nextSlot (clock s))
-                            (protocol s)
-                            (allChains s)
-                            (allVotes s)
-                            (allSeenCerts s)
-                            (certSeenSlots s)
+                    ( foldr
+                        insertVote
+                        (allVotes s)
+                        ( votesInState
+                            sutIsVoter
+                            ( NodeModel
+                                (nextSlot (clock s))
+                                (protocol s)
+                                (allChains s)
+                                (allVotes s)
+                                (allSeenCerts s)
+                                (certSeenSlots s)
+                            )
                         )
-                        ++ allVotes s
                     )
                     (allSeenCerts s)
                     (certSeenSlots s)
@@ -594,10 +660,8 @@ transition (sutIsSlotLeader, sutIsVoter) s Tick =
 transition _ _ (NewChain []) = Nothing
 transition _ s (NewChain (block : rest)) =
   do
-    guard
-      ( certificate block == Just (cert' s) && needCert' s
-          || certificate block == Nothing && not (needCert' s)
-      )
+    guard (certificate block == needCert' s)
+    guard (validCertificates (protocol s) (block : rest))
     guard (slotNumber block == clock s)
     guard (checkBlockFromOther block)
     guard (parentBlock block == tipHash rest)
@@ -632,18 +696,10 @@ transition _ s (NewVote v) =
 transition _ s (BadChain blocks) =
   do
     guard
-      ( any
-          (\block -> hasForged (slotNumber block) (creatorId block))
-          blocks
+      ( hasEquivocatedBlock s blocks
+          || not (validCertificates (protocol s) blocks)
       )
     Just (([], []), s)
- where
-  equivocatedBlock :: SlotNumber -> PartyId -> Block -> Bool
-  equivocatedBlock slot pid block =
-    slot == slotNumber block && pid == creatorId block
-  hasForged :: SlotNumber -> PartyId -> Bool
-  hasForged slot pid =
-    any (any $ equivocatedBlock slot pid) $ allChains s
 transition _ s (BadVote v) =
   do
     guard (hasVoted (voterId v) (votingRound v) s)

@@ -127,8 +127,9 @@ record Certificate where
 
 open Certificate public
 
-latestCert : Certificate → List Certificate → Certificate
-latestCert c = maximumBy c (comparing round)
+latestCert : List Certificate → Maybe Certificate
+latestCert [] = Nothing
+latestCert (c ∷ cs) = Just (maximumBy c (comparing round) cs)
 
 record Block where
   constructor MkBlock
@@ -155,6 +156,7 @@ open BlockBody public
 <!--
 ```agda
 {-# COMPILE AGDA2HS Payload #-}
+{-# COMPILE AGDA2HS latestCert #-}
 {-# COMPILE AGDA2HS Block deriving (Generic) #-}
 {-# COMPILE GHC Block = data G.Block (G.MkBlock) #-}
 {-# COMPILE AGDA2HS BlockBody deriving (Generic) #-}

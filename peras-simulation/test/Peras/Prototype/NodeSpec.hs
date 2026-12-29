@@ -6,10 +6,10 @@ import Control.Concurrent.Class.MonadSTM (MonadSTM (readTVarIO), atomically, wri
 import Control.Monad.State (runStateT)
 import Data.Default (def)
 import Data.Function (on)
-import Data.List (isSuffixOf, maximumBy)
+import Data.List (isSuffixOf)
 import Data.Maybe (mapMaybe)
 import Peras.Arbitraries (generateWith)
-import Peras.Block (Block (certificate), Certificate (..))
+import Peras.Block (Block (certificate), Certificate (..), latestCert)
 import Peras.Crypto (hash)
 import Peras.Prototype.Crypto (mkParty)
 import Peras.Prototype.Node (NodeState (..), initialNodeState, tick)
@@ -38,8 +38,8 @@ spec = do
           { chainPref = someChain
           , chains = Set.fromList [[], someChain]
           , certs = Map.singleton someCertificate (slotNumber - 10)
-          , certPrime = maximumBy (on compare round) $ someCertificate : mapMaybe certificate someChain
-          , certStar = maximumBy (on compare round) $ mapMaybe certificate someChain
+          , certPrime = latestCert $ someCertificate : mapMaybe certificate someChain
+          , certStar = latestCert $ mapMaybe certificate someChain
           }
 
   let check party properties =

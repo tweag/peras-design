@@ -82,11 +82,6 @@ genesisChain = []
 
 {-# COMPILE AGDA2HS genesisChain #-}
 
-genesisCert : Certificate
-genesisCert = MkCertificate 0 genesisHash 0
-
-{-# COMPILE AGDA2HS genesisCert #-}
-
 sutId : PartyId
 sutId = 1
 
@@ -169,10 +164,8 @@ rFromSlot s =
 
 {-# COMPILE AGDA2HS rFromSlot #-}
 
-cert' : NodeModel → Certificate
-cert' s =
-  let open NodeModel s
-  in maximumBy genesisCert (comparing round) allSeenCerts
+cert' : NodeModel → Maybe Certificate
+cert' s = latestCert (NodeModel.allSeenCerts s)
 
 {-# COMPILE AGDA2HS cert' #-}
 
@@ -183,10 +176,8 @@ pref s =
 
 {-# COMPILE AGDA2HS pref #-}
 
-certS : NodeModel → Certificate
-certS s =
-  let open NodeModel s
-  in maximumBy genesisCert (comparing round) (certsFromChain (pref s))
+certS : NodeModel → Maybe Certificate
+certS s = latestCert (certsFromChain (pref s))
 
 {-# COMPILE AGDA2HS certS #-}
 
@@ -217,6 +208,7 @@ testParams =
     ; perasT = 0
     ; perasΔ = 0
     ; perasτ = 1
+    ; perasRboot = Just 1
     }
 
 {-# COMPILE AGDA2HS testParams #-}
@@ -227,8 +219,8 @@ initialModelState = record
   ; protocol         = testParams
   ; allChains        = genesisChain ∷ []
   ; allVotes         = []
-  ; allSeenCerts     = genesisCert ∷ []
-  ; certSeenSlots    = (genesisCert , 0) ∷ []
+  ; allSeenCerts     = []
+  ; certSeenSlots    = []
   }
 
 {-# COMPILE AGDA2HS initialModelState #-}
@@ -242,7 +234,7 @@ chainExtends h c =
 
 extends : Hash Block → Certificate → List Chain → Bool
 extends h cert chain =
-  if cert == genesisCert
+  if blockRef cert == genesisHash
     then True
     else any (chainExtends h cert) chain
 
@@ -252,10 +244,15 @@ private
   mod : ℕ → (n : ℕ) → @0 ⦃ NonZero n ⦄ → ℕ
   mod a b ⦃ prf ⦄ = _%_ a b ⦃ uneraseNonZero prf ⦄
 
+votingChain : NodeModel → Chain
+votingChain s =
+  filter (λ {b → (getSlotNumber (slotNumber b)) + (perasL (protocol s)) < (getSlotNumber (clock s))})
+    (pref s)
+
+{-# COMPILE AGDA2HS votingChain #-}
+
 votingBlockHash : NodeModel → Hash Block
-votingBlockHash s =
-  tipHash ∘ filter (λ {b → (getSlotNumber (slotNumber b)) + (perasL (protocol s)) <= (getSlotNumber (clock s))})
-    $ pref s
+votingBlockHash s = tipHash (votingChain s)
 
 {-# COMPILE AGDA2HS votingBlockHash #-}
 
@@ -269,35 +266,42 @@ addChain' s c =
 
 {-# COMPILE AGDA2HS addChain' #-}
 
+voteWeight : PerasParams → Vote → Nat
+voteWeight params v =
+  case lookup (voterId v) (perasWeights params) of λ where
+    (Just w) → fromNat w
+    Nothing → 1
+
+{-# COMPILE AGDA2HS voteWeight #-}
+
 {-# TERMINATING #-}
-newQuora : Nat → ℕ → List Certificate → List Vote → List Certificate
-newQuora _ _ _ [] = []
-newQuora boost quorum priorCerts (vote ∷ votes) =
+newQuora : (Vote → Nat) → Nat → Nat → List Certificate → List Vote → List Certificate
+newQuora _ _ _ _ [] = []
+newQuora weightOf boost quorum priorCerts (vote ∷ votes) =
   let
     sameCert cert = votingRound vote == round cert && blockHash vote == blockRef cert
     sameVote vote' = votingRound vote == votingRound vote' && blockHash vote == blockHash vote'
     hasCertificate = any sameCert priorCerts
-    voteCount = length (filter sameVote votes) + 1
-    hasQuorum = intToInteger voteCount >= fromNat quorum
+    hasQuorum = sum (map weightOf (vote ∷ filter sameVote votes)) >= quorum
     remainder = filter (not ∘ sameVote) votes
   in
     if not hasCertificate && hasQuorum
       then (
         let newCert = MkCertificate (votingRound vote) (blockHash vote) boost
-        in newCert ∷ newQuora boost quorum (newCert ∷ priorCerts) remainder
+        in newCert ∷ newQuora weightOf boost quorum (newCert ∷ priorCerts) remainder
       )
-      else newQuora boost quorum priorCerts remainder
+      else newQuora weightOf boost quorum priorCerts remainder
 
 {-# COMPILE AGDA2HS newQuora #-}
 
 certsFromQuorum : NodeModel → List Certificate
-certsFromQuorum s = newQuora (fromNat (perasB (protocol s))) (fromNat (perasτ (protocol s))) (allSeenCerts s) (allVotes s)
+certsFromQuorum s = newQuora (voteWeight (protocol s)) (fromNat (perasB (protocol s))) (fromNat (perasτ (protocol s))) (allSeenCerts s) (allVotes s)
 
 {-# COMPILE AGDA2HS certsFromQuorum #-}
 
 addVote' : NodeModel → Vote → NodeModel
 addVote' s v =
-  let s' = record s { allVotes = v ∷ (allVotes s) }
+  let s' = record s { allVotes = insertVote v (allVotes s) }
   in record s'
     { allSeenCerts = foldr insertCert (allSeenCerts s') (certsFromQuorum s')
     ; certSeenSlots = foldr (recordCertSeen (clock s')) (certSeenSlots s') (certsFromQuorum s')
@@ -325,25 +329,34 @@ x === y = (x == y) ⟨ isEquality x y ⟩
 
 {-# COMPILE AGDA2HS _===_ #-}
 
+Vr1AFor : NodeModel → Maybe Certificate → Set
+Vr1AFor s Nothing = ⊥
+Vr1AFor s (Just cert) =
+  rFromSlot s ≡ nextRound (round cert)
+  × SeenInCertificateRound (perasU (protocol s)) (perasΔ (protocol s)) cert (certificateFirstSeen s cert)
+
+vr1AFor : (s : NodeModel) → (seen : Maybe Certificate) → Dec (Vr1AFor s seen)
+vr1AFor s Nothing = False ⟨ (λ ()) ⟩
+vr1AFor s (Just cert) = decP
+  (rFromSlot s === nextRound (round cert))
+  (seenInCertificateRound (fromNat (perasU (protocol s))) (fromNat (perasΔ (protocol s))) cert (certificateFirstSeen s cert))
+
+{-# COMPILE AGDA2HS vr1AFor #-}
+
 Vr1A : NodeModel → Set
-Vr1A s =
-  rFromSlot s ≡ nextRound (round (cert' s))
-  × SeenInCertificateRound (perasU (protocol s)) (perasΔ (protocol s)) (cert' s) (certificateFirstSeen s (cert' s))
+Vr1A s = Vr1AFor s (cert' s)
 
 vr1A : (s : NodeModel) → Dec (Vr1A s)
-vr1A s = decP
-  (rFromSlot s === nextRound (round (cert' s)))
-  (seenInCertificateRound (fromNat (perasU (protocol s))) (fromNat (perasΔ (protocol s))) (cert' s) (certificateFirstSeen s (cert' s)))
+vr1A s = vr1AFor s (cert' s)
 
 {-# COMPILE AGDA2HS vr1A #-}
 
+Vr1BFor : NodeModel → Maybe Certificate → Set
+Vr1BFor s Nothing = ⊥
+Vr1BFor s (Just cert) = Extends (votingBlockHash s) cert (allChains s)
+
 Vr1B : NodeModel → Set
-Vr1B s = Extends (votingBlockHash s) (cert' s) (allChains s)
-
-vr1B' : NodeModel → Bool
-vr1B' s = extends (votingBlockHash s) (cert' s) (allChains s)
-
-{-# COMPILE AGDA2HS vr1B' #-}
+Vr1B s = Vr1BFor s (cert' s)
 
 eqBS-prf : ∀ (c : Certificate) → (x : Block) →
     Reflects
@@ -380,7 +393,7 @@ extends-prf h c ch =
           then (λ ⦃ @0 _ ⦄ → Extends h c ch)
           else (λ ⦃ @0 _ ⦄ → Extends h c ch → ⊥)
     ite
-      with c == genesisCert in eq
+      with blockRef c == genesisHash in eq
     ite | True = tt
     ite | False =
       let r = any-prf ch (chainExtends-prf h c)
@@ -391,49 +404,93 @@ extendsDec h c ch = extends h c ch ⟨ extends-prf h c ch ⟩
 
 {-# COMPILE AGDA2HS extendsDec #-}
 
+vr1BFor : (s : NodeModel) → (seen : Maybe Certificate) → Dec (Vr1BFor s seen)
+vr1BFor s Nothing = False ⟨ (λ ()) ⟩
+vr1BFor s (Just cert) = extendsDec (votingBlockHash s) cert (allChains s)
+
+{-# COMPILE AGDA2HS vr1BFor #-}
+
 vr1B : (s : NodeModel) → Dec (Vr1B s)
-vr1B s = extendsDec (votingBlockHash s) (cert' s) (allChains s)
+vr1B s = vr1BFor s (cert' s)
 
 {-# COMPILE AGDA2HS vr1B #-}
 
-Vr2A : NodeModel → Set
-Vr2A s =
+Vr2AFor : NodeModel → Maybe Certificate → Set
+Vr2AFor s Nothing = ⊤
+Vr2AFor s (Just cert) =
     getRoundNumber (rFromSlot s)
-  ≥ getRoundNumber (round (cert' s)) + perasR (protocol s)
+  ≥ getRoundNumber (round cert) + perasR (protocol s)
 
-vr2A : (s : NodeModel) → Dec (Vr2A s)
-vr2A s =
+vr2AFor : (s : NodeModel) → (seen : Maybe Certificate) → Dec (Vr2AFor s seen)
+vr2AFor s Nothing = True ⟨ tt ⟩
+vr2AFor s (Just cert) =
   ge
     (getRoundNumber (rFromSlot s))
-    (getRoundNumber (round (cert' s)) + perasR (protocol s))
+    (getRoundNumber (round cert) + perasR (protocol s))
+
+{-# COMPILE AGDA2HS vr2AFor #-}
+
+Vr2A : NodeModel → Set
+Vr2A s = Vr2AFor s (cert' s)
+
+vr2A : (s : NodeModel) → Dec (Vr2A s)
+vr2A s = vr2AFor s (cert' s)
 
 {-# COMPILE AGDA2HS vr2A #-}
 
-Vr2B : NodeModel → Set
-Vr2B s =
-  (getRoundNumber (rFromSlot s) Data.Nat.> getRoundNumber (round (certS s)))
+restartRound : NodeModel → Maybe RoundNumber
+restartRound s =
+  referenceRound (fmap MkRoundNumber (perasRboot (protocol s))) (fmap round (certS s))
+
+{-# COMPILE AGDA2HS restartRound #-}
+
+Vr2BFor : NodeModel → Maybe RoundNumber → Set
+Vr2BFor s Nothing = ⊥
+Vr2BFor s (Just ref) =
+  (getRoundNumber (rFromSlot s) ≥ getRoundNumber ref)
     × ((mod (fromNat (getRoundNumber (rFromSlot s))) (fromNat (perasK (protocol s))))
-       ≡ (mod (fromNat (getRoundNumber (round (certS s)))) (fromNat (perasK (protocol s)))))
+       ≡ (mod (fromNat (getRoundNumber ref)) (fromNat (perasK (protocol s)))))
+
+vr2BFor : (s : NodeModel) → (ref : Maybe RoundNumber) → Dec (Vr2BFor s ref)
+vr2BFor s Nothing = False ⟨ (λ ()) ⟩
+vr2BFor s (Just ref) = decP
+  (ge (getRoundNumber (rFromSlot s)) (getRoundNumber ref))
+  (eqDec (mod (fromNat (getRoundNumber (rFromSlot s))) (fromNat (perasK (protocol s))))
+    (mod (fromNat (getRoundNumber ref)) (fromNat (perasK (protocol s)))))
+
+{-# COMPILE AGDA2HS vr2BFor #-}
+
+Vr2B : NodeModel → Set
+Vr2B s = Vr2BFor s (restartRound s)
 
 vr2B : (s : NodeModel) → Dec (Vr2B s)
-vr2B s = decP
-  (gt
-    (getRoundNumber (rFromSlot s))
-    (getRoundNumber (round (certS s))))
-  (eqDec (mod (fromNat (getRoundNumber (rFromSlot s))) (fromNat (perasK (protocol s))))
-    (mod (fromNat (getRoundNumber (round (certS s)))) (fromNat (perasK (protocol s)))))
+vr2B s = vr2BFor s (restartRound s)
 
 {-# COMPILE AGDA2HS vr2B #-}
 
+Vr3 : NodeModel → Set
+Vr3 s =
+  (getSlotNumber (clock s) ≥ perasL (protocol s))
+    × (getSlotNumber (lastSlot (votingChain s)) + perasLmax (protocol s) ≥ getSlotNumber (clock s))
+
+vr3 : (s : NodeModel) → Dec (Vr3 s)
+vr3 s = decP
+  (ge (getSlotNumber (clock s)) (perasL (protocol s)))
+  (ge (getSlotNumber (lastSlot (votingChain s)) + perasLmax (protocol s)) (getSlotNumber (clock s)))
+
+{-# COMPILE AGDA2HS vr3 #-}
+
 CheckVotingRules : NodeModel → Set
-CheckVotingRules s = Either (Vr1A s × Vr1B s) (Vr2A s × Vr2B s)
+CheckVotingRules s = Either (Vr1A s × Vr1B s) (Vr2A s × Vr2B s) × Vr3 s
 
 opaque
   checkVotingRules : (s : NodeModel) → Dec (CheckVotingRules s)
   checkVotingRules s =
-    decS
-      (decP (vr1A s) (vr1B s))
-      (decP (vr2A s) (vr2B s))
+    decP
+      (decS
+        (decP (vr1A s) (vr1B s))
+        (decP (vr2A s) (vr2B s)))
+      (vr3 s)
 
 {-# COMPILE AGDA2HS checkVotingRules #-}
 
@@ -499,15 +556,36 @@ SutIsSlotLeader = SlotNumber → Bool
 
 {-# COMPILE AGDA2HS SutIsSlotLeader #-}
 
-needCert' : NodeModel → Bool
-needCert' s =
+newerThan : Certificate → Maybe Certificate → Bool
+newerThan _ Nothing = True
+newerThan cert (Just onChain) = getRoundNumber (round onChain) < getRoundNumber (round cert)
+
+{-# COMPILE AGDA2HS newerThan #-}
+
+needCertFor : NodeModel → Maybe Certificate → Maybe Certificate
+needCertFor s Nothing = Nothing
+needCertFor s (Just cert) =
   let r = getRoundNumber (slotToRound (protocol s) (clock s))
   in
-     not (any (λ c → getRoundNumber (round c) + 2 == r) (allSeenCerts s))
-     && r <= perasA (protocol s) + getRoundNumber (round (cert' s))
-     && (getRoundNumber (round (certS s)) < getRoundNumber (round (cert' s)))
+    if not (any (λ c → getRoundNumber (round c) + 2 == r) (allSeenCerts s))
+       && r <= perasA (protocol s) + getRoundNumber (round cert)
+       && newerThan cert (certS s)
+      then Just cert
+      else Nothing
+
+{-# COMPILE AGDA2HS needCertFor #-}
+
+-- The certificate that has to be included in a block, if any
+needCert' : NodeModel → Maybe Certificate
+needCert' s = needCertFor s (cert' s)
 
 {-# COMPILE AGDA2HS needCert' #-}
+
+validCertificates : PerasParams → Chain → Bool
+validCertificates params =
+  all (λ c → Certificate.weight c == fromNat (perasB params)) ∘ certsFromChain
+
+{-# COMPILE AGDA2HS validCertificates #-}
 
 chainInState : SutIsSlotLeader → NodeModel → Maybe Chain
 chainInState sutIsSlotLeader s = do
@@ -520,8 +598,7 @@ chainInState sutIsSlotLeader s = do
   guard (checkLeadershipProof (leadershipProof block))
   guard (lastSlot rest < slotNumber block)
   guard (bodyHash block == Hashable.hash hashPayload [])
-  guard ((certificate block == Just (cert' s) && needCert' s)
-      || (certificate block == Nothing && not (needCert' s)))
+  guard (certificate block == needCert' s)
   pure (block ∷ rest)
   where
     rest = pref s
@@ -529,7 +606,7 @@ chainInState sutIsSlotLeader s = do
       (mkParty sutId [] [])
       (clock s)
       (tipHash rest)
-      (if (needCert' s) then Just (cert' s) else Nothing)
+      (needCert' s)
       (createLeadershipProof (clock s) (mkParty sutId [] [] ∷ []))
       (MkHash emptyBS)
 
@@ -540,6 +617,13 @@ chainsInState sutIsSlotLeader = maybeToList ∘ chainInState sutIsSlotLeader
 
 {-# COMPILE AGDA2HS chainsInState #-}
 
+-- Another block of the same party in the same slot is already known
+hasEquivocatedBlock : NodeModel → Chain → Bool
+hasEquivocatedBlock s =
+  any (λ block → any (any (λ block' → slotNumber block == slotNumber block' && creatorId block == creatorId block')) (allChains s))
+
+{-# COMPILE AGDA2HS hasEquivocatedBlock #-}
+
 transition : SutIsSlotLeader × SutIsVoter → NodeModel → EnvAction → Maybe ((List Chain × List Vote) × NodeModel)
 transition (sutIsSlotLeader , sutIsVoter) s Tick =
   let s' = record s { clock = nextSlot (clock s) }
@@ -547,7 +631,7 @@ transition (sutIsSlotLeader , sutIsVoter) s Tick =
       chains = chainsInState sutIsSlotLeader s'
   in
   Just ((chains , votes) ,
-    let s'' = record s' { allVotes  = votes ++ allVotes s'
+    let s'' = record s' { allVotes  = foldr insertVote (allVotes s') votes
                         ; allChains = chains ++ allChains s'
                         }
     in record s''
@@ -558,8 +642,8 @@ transition _ _ (NewChain []) = Nothing
 transition _ s (NewChain (block ∷ rest)) =
   let r = slotToRound (protocol s) (clock s)
   in
-  do guard ((certificate block == Just (cert' s) && needCert' s)
-         || (certificate block == Nothing && not (needCert' s)))
+  do guard (certificate block == needCert' s)
+     guard (validCertificates (protocol s) (block ∷ rest))
      guard (slotNumber block == clock s)
      guard (checkBlockFromOther block)
      guard (parentBlock block == tipHash rest)
@@ -588,39 +672,10 @@ transition _ s (NewVote v) = do
   guard (votingBlockHash s == blockHash v)
   Just (([] , []) , addVote' s v)
 transition _ s (BadChain blocks) = do
-  guard (any (λ block → hasForged (slotNumber block) (creatorId block)) blocks)
+  guard (hasEquivocatedBlock s blocks || not (validCertificates (protocol s) blocks))
   Just (([] , []) , s)
-  where
-    equivocatedBlock : SlotNumber → PartyId →  Block → Bool
-    equivocatedBlock slot pid block = slot == slotNumber block && pid == creatorId block
-    hasForged : SlotNumber → PartyId → Bool
-    hasForged slot pid =
-      any (any $ equivocatedBlock slot pid) $ allChains s
 transition _ s (BadVote v) = do
   guard (hasVoted (voterId v) (votingRound v) s)
   Just (([] , []) , s)
 
 {-# COMPILE AGDA2HS transition #-}
-
-module _ where
-
-  open import Data.List.Membership.Propositional
-
-  postulate -- TODO
-    set-like : ∀ {c : Certificate} {l : List Certificate}
-      → c ∈ l
-      → insertCert c l ≡ l
-
-    foldr-step : ∀ {C : Set} {c : C} {l₁ l₂ : List C}
-      → (f : C → List C → List C)
-      →   foldr f l₁ (c ∷ l₂)
-        ≡ foldr f (f c l₁) l₂
-
-  c∈l₁⇒no-insert : ∀ {c : Certificate} {l₁ l₂ : List Certificate}
-    → c ∈ l₁
-    →   foldr insertCert l₁ (c ∷ l₂)
-      ≡ foldr insertCert l₁ l₂
-  c∈l₁⇒no-insert {c} {l₁} {l₂} x
-    with s ← foldr-step {_} {c} {l₁} {l₂} insertCert
-    rewrite set-like {c} {l₁} x
-    = s

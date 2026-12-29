@@ -37,6 +37,13 @@ instance Eq Vote where
       && blockHash x == blockHash y
       && signature x == signature y
 
+sameVoter :: Vote -> Vote -> Bool
+sameVoter (MkVote r₁ p₁ _ _ _) (MkVote r₂ p₂ _ _ _) =
+  p₁ == p₂ && r₁ == r₂
+
+insertVote :: Vote -> [Vote] -> [Vote]
+insertVote v vs = if any (sameVoter v) vs then vs else v : vs
+
 type Chain = [Block]
 
 certsFromChain :: Chain -> [Certificate]
@@ -55,6 +62,12 @@ seenInCertificateRound u delta cert (Just seen) =
         (getRoundNumber (round cert) * fromIntegral u + fromIntegral delta)
         (getSlotNumber seen)
     )
+
+referenceRound ::
+  Maybe RoundNumber -> Maybe RoundNumber -> Maybe RoundNumber
+referenceRound Nothing onChain = onChain
+referenceRound (Just boot) Nothing = Just boot
+referenceRound (Just boot) (Just onChain) = Just (max boot onChain)
 
 insertCert :: Certificate -> [Certificate] -> [Certificate]
 insertCert cert [] = [cert]

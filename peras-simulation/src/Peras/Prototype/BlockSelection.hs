@@ -24,11 +24,11 @@ selectBlock ::
 selectBlock tracer MkPerasParams{..} party stateVar round =
   do
     MkPerasState{chainPref} <- readTVarIO stateVar
-    -- Let B be the youngest block at least L slots old on Cpref.
+    -- Let B be the youngest block more than L slots old on Cpref.
     let oldEnough MkBlock{slotNumber} =
           let r = fromIntegral round * perasU
               s = fromIntegral slotNumber + perasL
-           in s <= r
+           in s < r
     case dropWhile (not . oldEnough) chainPref of
       block : _ -> do
         -- FIXME: Compute correct weight based on stake distribution.

@@ -15,13 +15,13 @@ import Data.Foldable (toList)
 import qualified Data.Map as Map (lookup)
 import qualified Data.Set as Set (insert, singleton)
 import Peras.Block (Block (..), Certificate (..), Party (pid))
-import Peras.Chain (Chain, seenInCertificateRound)
+import Peras.Chain (Chain, referenceRound, seenInCertificateRound)
 import Peras.Crypto (Hashable (..))
 import Peras.Numbering (SlotNumber)
 import Peras.Orphans ()
 import Peras.Prototype.Crypto (createMembershipProof, createSignedVote, isCommitteeMember)
 import Peras.Prototype.Trace (PerasLog (..))
-import Peras.Prototype.Types (BlockSelection, DiffuseVote, PerasParams (..), PerasResult, PerasState (..), genesisCert, inRound, newRound)
+import Peras.Prototype.Types (BlockSelection, DiffuseVote, PerasParams (..), PerasResult, PerasState (..), genesisHash, inRound, newRound)
 
 -- Party P does the following at the beginning of each voting round r:
 voting ::
@@ -34,7 +34,7 @@ voting ::
   BlockSelection m ->
   DiffuseVote m ->
   m (PerasResult ())
-voting tracer params@MkPerasParams{perasR, perasK, perasU, perasΔ} party perasState slotNumber blockSelection diffuseVote =
+voting tracer params@MkPerasParams{perasR, perasK, perasU, perasLmax, perasRboot, perasΔ} party perasState slotNumber blockSelection diffuseVote =
   if newRound slotNumber params
     then runExceptT $ do
       MkPerasState{..} <- lift $ readTVarIO perasState
@@ -48,23 +48,29 @@ voting tracer params@MkPerasParams{perasR, perasK, perasU, perasΔ} party perasS
               -- (VR-1A) The previous round's certificate was first seen by
               -- the inclusive deadline (r - 1) * U + Δ, in that round.
               vr1a =
-                round certPrime + 1 == roundNumber
-                  && seenInCertificateRound
-                    (fromIntegral perasU)
-                    (fromIntegral perasΔ)
-                    certPrime
-                    (Map.lookup certPrime certs)
+                flip any certPrime $ \cert ->
+                  round cert + 1 == roundNumber
+                    && seenInCertificateRound
+                      (fromIntegral perasU)
+                      (fromIntegral perasΔ)
+                      cert
+                      (Map.lookup cert certs)
               -- (VR-1B) B extends the block certified by cert', or
-              vr1b = extends block certPrime $ toList chains
-              -- (VR-2A) r >= round(cert') + R,
-              vr2a = roundNumber >= round certPrime + fromIntegral perasR
-              -- (VR-2B) r = round(cert*) + c K for some c > 0, and
+              vr1b = any (\cert -> extends block cert $ toList chains) certPrime
+              -- (VR-2A) r >= round(cert') + R, if there is a cert',
+              vr2a = all (\cert -> roundNumber >= round cert + fromIntegral perasR) certPrime
+              -- (VR-2B) r = r0 + c K for some c >= 0, where r0 is round(cert*),
+              -- or the bootstrap round if that is later, and
               vr2b =
-                roundNumber > round certStar -- eliminates c = 0
-                  && fromIntegral roundNumber `mod` perasK == fromIntegral (round certStar) `mod` perasK -- some muliple of K
-            lift $ traceWith tracer $ VotingLogic (pid party) vr1a vr1b vr2a vr2b
+                flip any (referenceRound (fromInteger <$> perasRboot) (round <$> certStar)) $ \r0 ->
+                  roundNumber >= r0
+                    && fromIntegral (roundNumber - r0) `mod` perasK == 0
+              MkBlock{slotNumber = blockSlot} = block
+              -- (VR-3) B is not too old. Block selection checks that it is old enough.
+              vr3 = fromIntegral blockSlot + perasLmax >= fromIntegral slotNumber
+            lift $ traceWith tracer $ VotingLogic (pid party) vr1a vr1b vr2a vr2b vr3
             -- then create a vote v = (r, P, h, π, σ)
-            when (vr1a && vr1b || vr2a && vr2b) $
+            when ((vr1a && vr1b || vr2a && vr2b) && vr3) $
               do
                 proofM <- ExceptT $ createMembershipProof roundNumber (Set.singleton party)
                 -- h is the hash of B,
@@ -83,7 +89,7 @@ voting tracer params@MkPerasParams{perasR, perasK, perasU, perasΔ} party perasS
 -- Note that the `extends` relationship is transitive ''and'' reflexive.
 extends :: Block -> Certificate -> [Chain] -> Bool
 extends block cert chain
-  | cert == genesisCert = True -- All blocks extend genesis.
+  | blockRef cert == genesisHash = True -- All blocks extend genesis.
   | otherwise = any chainExtends chain
  where
   chainExtends :: Chain -> Bool

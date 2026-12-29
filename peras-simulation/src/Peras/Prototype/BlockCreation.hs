@@ -43,13 +43,13 @@ blockCreation tracer protocol@MkPerasParams{..} party stateVar s payload diffuse
             -- There is no round-(r-2) certificate in Certs, and
             bc1a = all ((/= r) . (2 +) . round) $ Map.keys certs
             -- r - round(cert') <= A, and
-            bc1b = r <= round certPrime + fromIntegral perasA
+            bc1b = any (\cert -> r <= round cert + fromIntegral perasA) certPrime
             -- round(cert') > round(cert*),
-            bc1c = round certPrime > round certStar
+            bc1c = any (\cert -> all ((round cert >) . round) certStar) certPrime
             -- then set cert to cert'.
             certificate =
               if bc1a && bc1b && bc1c
-                then Just certPrime
+                then certPrime
                 else Nothing
         block <- ExceptT $ createSignedBlock party s parent certificate lproof (hash payload)
         lift . traceWith tracer $ ForgingLogic (pid party) bc1a bc1b bc1c block

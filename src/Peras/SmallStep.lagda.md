@@ -115,7 +115,6 @@ has to fulfil all the properties mentioned below:
                     (addVote : SlotNumber → T → {v : Vote} → ValidVote v → T)
                     (votes : T → List Vote) -- TODO: use Set instead of List
                     (certs : T → List Certificate) -- TODO: use Set instead of List
-                    (cert₀ : Certificate)
          : Set₁ where
 
     field
@@ -126,13 +125,18 @@ Properties that must hold with respect to chains, certificates and votes.
         preferredChain tree₀ ≡ []
 
       instantiated-certs :
-        certs tree₀ ≡ cert₀ ∷ []
+        certs tree₀ ≡ []
 
       instantiated-votes :
         votes tree₀ ≡ []
 
       extendable-votes : ∀ (slot : SlotNumber) (t : T) {v : Vote} (vv : ValidVote v)
-        → v ∈ votes (addVote slot t vv)
+        → (Any (SameVoter v) (votes t) → ⊥)
+        → votes (addVote slot t vv) ≡ v ∷ votes t
+
+      unique-votes : ∀ (slot : SlotNumber) (t : T) {v : Vote} (vv : ValidVote v)
+        → Any (SameVoter v) (votes t)
+        → votes (addVote slot t vv) ≡ votes t
 
       extendable-chain : ∀ (slot : SlotNumber) (t : T) {c : Chain} (vc : ValidChain c)
         → certs (addChain slot t vc) ≡ foldr insertCert (certs t) (certsFromChain c)
@@ -150,26 +154,16 @@ Properties that must hold with respect to chains, certificates and votes.
 
       self-contained : ∀ (t : T)
         → preferredChain t ∈ chains t
-{-
-      -- TODO: use Set instead of List for votes
-      unique-votes : ∀ (slot : SlotNumber) (t : T) {v : Vote} (vv : ValidVote v)
-        → v ∈ votes t
-        → votes t ≡ votes (addVote slot t vv)
-
-      -- TODO: use Set with `equivocation` as equivalence relation for votes
-      no-equivocations : ∀ (slot : SlotNumber) (t : T) {v : Vote} (vv : ValidVote v)
-        → Any (v ∻_) (votes t)
-        → votes t ≡ votes (addVote slot t vv)
--}
       quorum-cert : ∀ (t : T) (b : Block) (r : Nat)
-        → L.length
+        → sum (map (λ {v → VoteWeight (creatorId v) (votingRound v)})
             (filter (λ {v →
                     (getRoundNumber (votingRound v) == r)
                  && (blockHash v == hash b)}
-            ) (votes t)) ≥ τ
+            ) (votes t))) ≥ τ
         → Any (λ {c →
             (getRoundNumber (round c) ≡ r)
-          × (blockRef c ≡ hash b) }) (certs t)
+          × (blockRef c ≡ hash b)
+          × (Certificate.weight c ≡ B) }) (certs t)
 ```
 In addition to chains the block-tree manages votes and certificates as well.
 The block-tree type is defined as follows:
@@ -193,14 +187,14 @@ The block-tree type is defined as follows:
 
       is-TreeType : IsTreeType
                       tree₀ addChain chains preferredChain
-                      addVote votes certs cert₀
+                      addVote votes certs
 
-    latestCertOnChain : T → Certificate
+    latestCertOnChain : T → Maybe Certificate
     latestCertOnChain =
-      latestCert cert₀ ∘ mapMaybe certificate ∘ preferredChain
+      latestCert ∘ mapMaybe certificate ∘ preferredChain
 
-    latestCertSeen : T → Certificate
-    latestCertSeen = latestCert cert₀ ∘ certs
+    latestCertSeen : T → Maybe Certificate
+    latestCertSeen = latestCert ∘ certs
 
     hasCert : RoundNumber → T → Set
     hasCert (MkRoundNumber r) t = Any (λ c → r ≡ roundNumber c) (certs t)
@@ -210,11 +204,6 @@ The block-tree type is defined as follows:
 
     allBlocks : T → List Block
     allBlocks = concat ∘ chains
-
-    postulate -- TODO: any t is constructed based on tree₀
-              --       using addVote, addChain and tree₀
-              --       contains cert₀ (see instantiated-certs above)
-      latestCertSeen∈certs : ∀ t → latestCertSeen t ∈ certs t
 ```
 ### Additional parameters
 
@@ -266,29 +255,33 @@ cool-down phase.
 
 #### BlockSelection
 
-Block selection is to decide on which block to vote for.
+Block selection is to decide on which block to vote for: the newest block on the
+preferred chain that is more than `L` slots old.
 ```agda
-    BlockSelection' : SlotNumber → Chain → Hash Block
-    BlockSelection' (MkSlotNumber s) = tipHash ∘ filter (λ {b → (slotNumber' b) + L <= s})
+    VotingChain : SlotNumber → T → Chain
+    VotingChain (MkSlotNumber s) = filter (λ {b → (slotNumber' b) + L < s}) ∘ preferredChain
 
     BlockSelection : SlotNumber → T → Hash Block
-    BlockSelection s = BlockSelection' s ∘ preferredChain
+    BlockSelection s = tipHash ∘ VotingChain s
 ```
 #### Voting rules
 
 VR-1A: A party has seen a certificate `cert-r−1` for round `r−1` within
-the first `Δ` slots of round `r−1` (including the deadline).
+the first `Δ` slots of round `r−1` (including the deadline). A party that has not
+seen any certificate cannot vote by this rule.
 ```agda
     VotingRule-1A : RoundNumber → T → Set
-    VotingRule-1A r t =
-      let cert = latestCertSeen t
-      in r ≡ nextRound (round cert)
-         × SeenInCertificateRound U Δ cert (arrivalSlotOfCert t cert)
+    VotingRule-1A r t = maybe ⊥
+      (λ cert → r ≡ nextRound (round cert)
+              × SeenInCertificateRound U Δ cert (arrivalSlotOfCert t cert))
+      (latestCertSeen t)
 ```
 VR-1B: The  extends the block certified by `cert-r−1`,
 ```agda
     VotingRule-1B : SlotNumber → T → Set
-    VotingRule-1B s t = Extends (BlockSelection s t) (latestCertSeen t) (chains t)
+    VotingRule-1B s t = maybe ⊥
+      (λ cert → Extends (BlockSelection s t) cert (chains t))
+      (latestCertSeen t)
 ```
 VR-1: Both VR-1A and VR-1B hold
 ```agda
@@ -297,13 +290,17 @@ VR-1: Both VR-1A and VR-1B hold
         VotingRule-1A (v-round s) t
       × VotingRule-1B s t
 ```
-VR-2A: The last certificate a party has seen is from a round at least R rounds back
+VR-2A: The last certificate a party has seen, if any, is from a round at least R
+rounds back
 ```agda
     VotingRule-2A : RoundNumber → T → Set
-    VotingRule-2A (MkRoundNumber r) t = r ≥ roundNumber (latestCertSeen t) + R
+    VotingRule-2A (MkRoundNumber r) t = maybe ⊤
+      (λ cert → r ≥ roundNumber cert + R)
+      (latestCertSeen t)
 ```
-VR-2B: The last certificate included in a party's current chain is from a round exactly
-c⋆K rounds ago for some c : ℕ, c ≥ 0
+VR-2B: The reference round is exactly c⋆K rounds ago for some c : ℕ, c ≥ 0. It is
+the round of the last certificate included in a party's current chain, or the
+bootstrap round if that is later. The rule fails if there is no reference round.
 <!--
 ```agda
     _mod_ : Nat → (n : Nat) → ⦃ NonZero n ⦄ → Nat
@@ -313,8 +310,9 @@ c⋆K rounds ago for some c : ℕ, c ≥ 0
 ```agda
     VotingRule-2B : RoundNumber → T → Set
     VotingRule-2B (MkRoundNumber r) t =
-        r > roundNumber (latestCertOnChain t)
-      × r mod K ≡ (roundNumber (latestCertOnChain t)) mod K
+      maybe ⊥
+        (λ ref → r ≥ getRoundNumber ref × r mod K ≡ getRoundNumber ref mod K)
+        (referenceRound (fmap MkRoundNumber Rboot) (fmap round (latestCertOnChain t)))
 ```
 VR-2: Both VR-2A and VR-2B hold
 ```agda
@@ -323,13 +321,23 @@ VR-2: Both VR-2A and VR-2B hold
         VotingRule-2A r t
       × VotingRule-2B r t
 ```
-If either VR-1A and VR-1B or VR-2A and VR-2B hold, voting is expected
+VR-3: The selected block is at most `Lmax` slots old. The genesis block counts as a
+block of slot 0, and no vote is possible in the first `L` slots.
+```agda
+    VotingRule-3 : SlotNumber → T → Set
+    VotingRule-3 s t =
+        getSlotNumber s ≥ L
+      × getSlotNumber (lastSlot (VotingChain s t)) + Lmax ≥ getSlotNumber s
+```
+If either VR-1A and VR-1B or VR-2A and VR-2B hold, and VR-3 holds as well, voting
+is expected
 ```agda
     VotingRule : SlotNumber → T → Set
     VotingRule s t =
-      Either
-        (VotingRule-1 s t)
-        (VotingRule-2 (v-round s) t)
+        Either
+          (VotingRule-1 s t)
+          (VotingRule-2 (v-round s) t)
+      × VotingRule-3 s t
 ```
 ### State
 
@@ -491,20 +499,22 @@ block-tree. The conditions are as follows
 a) There is no certificate from 2 rounds ago in certs
 b) The last seen certificate is not expired
 c) The last seen certificate is from a later round than
-   the last certificate on chain
+   the last certificate on chain, if there is one
+
+A party that has not seen any certificate includes none.
 
 ```agda
     needCert : RoundNumber → T → Maybe Certificate
     needCert (MkRoundNumber r) t =
-      let
-        cert⋆ = latestCertOnChain t
-        cert′ = latestCertSeen t
-      in
-        if not (any (λ c → roundNumber c + 2 == r) (certs t)) -- (a)
-           && (r <= A + roundNumber cert′)                    -- (b)
-           && (roundNumber cert⋆ < roundNumber cert′)         -- (c)
-        then Just cert′
-        else Nothing
+      maybe Nothing
+        (λ cert′ →
+          if not (any (λ c → roundNumber c + 2 == r) (certs t)) -- (a)
+             && (r <= A + roundNumber cert′)                    -- (b)
+             && maybe True (λ cert⋆ → roundNumber cert⋆ < roundNumber cert′)
+                  (latestCertOnChain t)                         -- (c)
+          then Just cert′
+          else Nothing)
+        (latestCertSeen t)
 ```
 Helper function for creating a block
 ```agda

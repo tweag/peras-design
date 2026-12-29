@@ -30,7 +30,7 @@ data PerasLog
   | SelectedBlock {partyId :: PartyId, block :: Block, weight :: VotingWeight}
   | NoBlockSelected {partyId :: PartyId}
   | ForgingLogic {partyId :: PartyId, bc1a :: Bool, bc1b :: Bool, bc1c :: Bool, block :: Block}
-  | VotingLogic {partyId :: PartyId, vr1a :: Bool, vr1b :: Bool, vr2a :: Bool, vr2b :: Bool}
+  | VotingLogic {partyId :: PartyId, vr1a :: Bool, vr1b :: Bool, vr2a :: Bool, vr2b :: Bool, vr3 :: Bool}
   | DiffuseChain {partyId :: PartyId, chain :: Chain}
   | DiffuseVote {partyId :: PartyId, vote :: Vote}
   | Snapshot {state :: PerasState}
