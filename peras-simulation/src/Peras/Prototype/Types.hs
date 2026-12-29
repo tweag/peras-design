@@ -9,12 +9,11 @@ import Control.Concurrent.Class.MonadSTM (TVar)
 import Data.Aeson (FromJSON, ToJSON)
 import Data.Default (Default (..))
 import Data.Map.Strict (Map)
-import qualified Data.Map.Strict as Map (singleton)
 import Data.Set (Set)
 import qualified Data.Set as Set (singleton)
 import GHC.Generics (Generic)
 import Numeric.Natural (Natural)
-import Peras.Block (Block, Certificate (MkCertificate), Party, Tx)
+import Peras.Block (Block, Certificate, Party, Tx)
 import Peras.Chain (Chain, Vote)
 import Peras.Conformance.Params
 import Peras.Crypto (Hash (MkHash), LeadershipProof, MembershipProof, hash)
@@ -27,8 +26,8 @@ data PerasState = MkPerasState
   , chains :: Set Chain
   , votes :: Set Vote
   , certs :: Map Certificate SlotNumber -- Note that VR-1A requires us to track when a certificate was received.
-  , certPrime :: Certificate
-  , certStar :: Certificate
+  , certPrime :: Maybe Certificate
+  , certStar :: Maybe Certificate
   }
   deriving (Eq, Generic, Show)
 
@@ -44,9 +43,9 @@ initialPerasState =
     { chainPref = genesisChain
     , chains = Set.singleton genesisChain
     , votes = mempty
-    , certs = Map.singleton genesisCert 0
-    , certPrime = genesisCert
-    , certStar = genesisCert
+    , certs = mempty
+    , certPrime = Nothing
+    , certStar = Nothing
     }
 
 type Fetching m = PerasParams -> Party -> TVar m PerasState -> SlotNumber -> Set Chain -> Set Vote -> m (Either PerasError ())
@@ -98,9 +97,6 @@ genesisChain = mempty
 hashTip :: Chain -> Hash Block
 hashTip [] = genesisHash
 hashTip (block : _) = hash block
-
-genesisCert :: Certificate
-genesisCert = MkCertificate 0 genesisHash 0
 
 newRound :: (Integral a, Show a) => a -> PerasParams -> Bool
 newRound s params = slotInRound == 0

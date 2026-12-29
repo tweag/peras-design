@@ -27,7 +27,7 @@ spec = do
       steadyState =
         initialPerasState
           { chainPref = someChain
-          , certPrime = someCertificate
+          , certPrime = Just someCertificate
           }
 
   it "Create a block if we are leader" $ do

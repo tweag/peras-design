@@ -40,21 +40,27 @@ record PerasParams : Set where
     perasLmax : ℕ
     -- ^ Maximum age for voted block, in slots (inclusive)
     perasτ : ℕ
-    -- ^ Quorum size, as a percentage of total expected votes
+    -- ^ Voting weight needed for a quorum
+    perasRboot : Maybe ℕ
+    -- ^ Bootstrap round, if any
     perasB : ℕ
     -- ^ Certificate boost, in blocks
     perasT : ℕ
     -- ^ Termination bound for block selection, in slots
     perasΔ : ℕ
     -- ^ Delivery guarantee for diffusion, in slots
+    perasWeights : List (ℕ × ℕ)
+    -- ^ Voting weight of parties, 1 for a party that is not listed. This is not
+    --   a protocol parameter: a real node computes it from the stake distribution.
     @0 ⦃ perasNonZeroU ⦄ : NonZero perasU
     @0 ⦃ perasNonZeroK ⦄ : NonZero perasK
 
 {-# FOREIGN AGDA2HS
 data PerasParams = MkPerasParams{perasU :: Integer,
                                  perasA :: Integer, perasR :: Integer, perasK :: Integer,
-                                 perasL :: Integer, perasLmax :: Integer, perasτ :: Integer, perasB :: Integer,
-                                 perasT :: Integer, perasΔ :: Integer}
+                                 perasL :: Integer, perasLmax :: Integer, perasτ :: Integer, perasRboot :: Maybe Integer, perasB :: Integer,
+                                 perasT :: Integer, perasΔ :: Integer,
+                                 perasWeights :: [(Integer, Integer)]}
   deriving (Eq, Generic, Show)
 #-}
 
@@ -70,9 +76,11 @@ defaultPerasParams =
     ; perasL = 10
     ; perasLmax = 200
     ; perasτ = 3
+    ; perasRboot = Just 1
     ; perasB = 10
     ; perasT = 15
     ; perasΔ = 5
+    ; perasWeights = []
     }
 
 
@@ -90,9 +98,11 @@ instance FromJSON PerasParams where
       perasL <- o A..: "L"
       perasLmax <- o A..: "Lmax"
       perasτ <- o A..: "τ"
+      perasRboot <- o A..:? "Rboot"
       perasB <- o A..: "B"
       perasT <- o A..: "T"
       perasΔ <- o A..: "Δ"
+      perasWeights <- o A..:? "weights" A..!= []
       pure MkPerasParams{..}
 
 instance ToJSON PerasParams where
@@ -105,9 +115,11 @@ instance ToJSON PerasParams where
       , "L" A..= perasL
       , "Lmax" A..= perasLmax
       , "τ" A..= perasτ
+      , "Rboot" A..= perasRboot
       , "B" A..= perasB
       , "T" A..= perasT
       , "Δ" A..= perasΔ
+      , "weights" A..= perasWeights
       ]
 
 -- FIXME: What are the actual values of T_heal, T_CQ, and T_CP?

@@ -1,6 +1,7 @@
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE TupleSections #-}
 
 module Peras.Conformance.Generators where
 
@@ -11,7 +12,6 @@ import Data.Functor.Identity (Identity (runIdentity))
 import Data.List (
   partition,
  )
-import Data.Maybe (isNothing)
 import qualified Data.Set as Set (singleton)
 import GHC.Generics (Generic)
 import Peras.Arbitraries ()
@@ -19,8 +19,9 @@ import Peras.Block (
   Block (..),
   Certificate (MkCertificate, round),
   PartyId,
+  latestCert,
  )
-import Peras.Chain (Chain, Vote (MkVote, creatorId, votingRound), seenInCertificateRound)
+import Peras.Chain (Chain, Vote (MkVote, creatorId, votingRound), certsFromChain, referenceRound, seenInCertificateRound)
 import Peras.Conformance.Model (
   EnvAction (NewChain, NewVote, Tick),
   NodeModel (..),
@@ -54,6 +55,7 @@ import Test.QuickCheck (
   frequency,
   sublistOf,
   suchThat,
+  vectorOf,
  )
 import Prelude hiding (round)
 
@@ -129,11 +131,34 @@ genProtocol MkGenConstraints{twoParties} =
     let perasA = perasR * perasU
     perasK <- (perasR +) <$> chooseInteger (0, 1)
     let perasT = 0 -- Should not be used in the absence of pre-agreement.
-    perasτ <-
+    (perasτ, perasWeights) <-
       if twoParties
-        then pure 2
-        else frequency [(6, pure 2), (3, pure 3), (1, pure 4)]
+        then pure (2, [])
+        else
+          frequency
+            [ (1, (,[]) <$> frequency [(6, pure 2), (3, pure 3), (1, pure 4)])
+            , (2, genWeights)
+            ]
+    -- Without a bootstrap round, nobody may ever vote.
+    perasRboot <- frequency [(1, pure Nothing), (6, pure $ Just 1), (3, Just <$> chooseInteger (2, 8))]
     pure MkPerasParams{..}
+
+-- | Generate a weighted committee and a quorum of more than 3/4 of its weight.
+--
+-- A quorum of no more than half of the weight would allow two certificates in a
+-- round, which the protocol rules out: see `Peras.Conformance.Properties`.
+genWeights :: Gen (Integer, [(PartyId, Integer)])
+genWeights =
+  do
+    others <- chooseInteger (2, 5)
+    weights <- vectorOf (fromInteger others + 1) (chooseInteger (0, 3)) `suchThat` ((> 0) . sum)
+    pure (3 * sum weights `div` 4 + 1, zip [sutId ..] weights)
+
+-- | The parties, other than the system under test, that may vote.
+otherVoters :: PerasParams -> [PartyId]
+otherVoters MkPerasParams{perasτ, perasWeights}
+  | null perasWeights = [otherId .. 4 * perasτ `div` 3 + otherId - 1]
+  | otherwise = filter (/= sutId) $ fst <$> perasWeights
 
 genSelection :: GenConstraints -> NodeModel -> Chain -> Gen (Hash Block, SlotNumber)
 genSelection MkGenConstraints{selectionObeyChain, selectionObeyAge} NodeModel{clock, protocol, allChains} prefChain =
@@ -149,73 +174,76 @@ genVote :: GenConstraints -> NodeModel -> Gen (Maybe Vote)
 genVote gc node = genVote' gc node =<< genPartyId gc node
 
 genVote' :: GenConstraints -> NodeModel -> PartyId -> Gen (Maybe Vote)
-genVote' gc@MkGenConstraints{voteCurrent, voteObeyVR1A, voteObeyVR1B, voteObeyVR2A, voteObeyVR2B, voteObeyVR3} node@NodeModel{clock, protocol} party =
+genVote' gc@MkGenConstraints{voteCurrent} node@NodeModel{clock, protocol} party =
   do
     prefChain <- genPrefChain gc node
     (block, blockSlot) <- genSelection gc node prefChain
-    certPrime <- elements $ getCertPrimes node
+    certPrime <- genCertPrime node
     let
       party' = mkParty party mempty mempty
-      certPrimeSlot = fromIntegral $ fromIntegral (round certPrime) * perasU protocol
-      certStar = getCertStarRound prefChain
       r = inRound clock protocol
-      vr1a =
-        not voteObeyVR1A
-          || round certPrime == r - 1
-            && seenInCertificateRound
-              (fromIntegral (perasU protocol))
-              (fromIntegral (perasΔ protocol))
-              certPrime
-              (certificateFirstSeen node certPrime)
-      vr1b = not voteObeyVR1B || blockSlot == 0 || blockSlot <= certPrimeSlot && block `elem` (hash <$> prefChain)
-      vr2a = not voteObeyVR2A || fromIntegral r >= fromIntegral (round certPrime) + perasR protocol
-      vr2b = not voteObeyVR2B || r > certStar && fromIntegral (r - certStar) `mod` perasK protocol == 0
-      vr3 = not voteObeyVR3 || fromIntegral blockSlot + perasLmax protocol >= fromIntegral clock
     vr <- if voteCurrent then pure r else genRoundNumber gc node
     let pm = fromRight undefined . runIdentity $ createMembershipProof vr (Set.singleton party')
-    if (vr1a && vr1b || vr2a && vr2b) && vr3
+    if obeysVotingRules gc node prefChain certPrime (block, blockSlot)
       then pure . Just . fromRight undefined . runIdentity $ createSignedVote party' vr block pm 1
       else pure Nothing
 
+-- | Whether a vote for a block obeys the voting rules that have to be obeyed.
+obeysVotingRules :: GenConstraints -> NodeModel -> Chain -> Maybe Certificate -> (Hash Block, SlotNumber) -> Bool
+obeysVotingRules MkGenConstraints{..} node@NodeModel{clock, protocol} prefChain certPrime (block, blockSlot) =
+  (vr1a && vr1b || vr2a && vr2b) && vr3
+ where
+  r = inRound clock protocol
+  startOf cert = fromIntegral (round cert) * perasU protocol
+  vr1a =
+    not voteObeyVR1A
+      || any
+        ( \cert ->
+            round cert == r - 1
+              && seenInCertificateRound
+                (fromIntegral (perasU protocol))
+                (fromIntegral (perasΔ protocol))
+                cert
+                (certificateFirstSeen node cert)
+        )
+        certPrime
+  vr1b =
+    not voteObeyVR1B
+      || any (\cert -> blockSlot == 0 || fromIntegral blockSlot <= startOf cert && block `elem` (hash <$> prefChain)) certPrime
+  vr2a = not voteObeyVR2A || all (\cert -> fromIntegral r >= fromIntegral (round cert) + perasR protocol) certPrime
+  vr2b =
+    not voteObeyVR2B
+      || any
+        (\r0 -> r >= r0 && fromIntegral (r - r0) `mod` perasK protocol == 0)
+        (referenceRound (fromInteger <$> perasRboot protocol) (getCertStarRound prefChain))
+  vr3 = not voteObeyVR3 || fromIntegral blockSlot + perasLmax protocol >= fromIntegral clock
+
 genVotes :: GenConstraints -> NodeModel -> Gen [Vote]
-genVotes gc node@NodeModel{protocol = MkPerasParams{perasτ}} =
+genVotes gc node@NodeModel{protocol} =
   do
-    totalVoters <-
+    let parties = otherVoters protocol
+    voters <-
       frequency
-        [ (90, choose (perasτ, 4 * perasτ `div` 3))
-        , (10, choose (0, perasτ - 1))
+        [ (45, pure parties)
+        , (45, (`take` parties) <$> choose (2 * length parties `div` 3, length parties))
+        , (10, sublistOf parties)
         ]
-    genVotes' gc node [otherId .. totalVoters + otherId - 1]
+    genVotes' gc node voters
 
 genVotes' :: GenConstraints -> NodeModel -> [PartyId] -> Gen [Vote]
-genVotes' gc@MkGenConstraints{voteCurrent, voteObeyVR1A, voteObeyVR1B, voteObeyVR2A, voteObeyVR2B, voteObeyVR3} node@NodeModel{clock, protocol} parties =
+genVotes' gc@MkGenConstraints{voteCurrent} node@NodeModel{clock, protocol} parties =
   do
     prefChain <- genPrefChain gc node
     (block, blockSlot) <- genSelection gc node prefChain
-    certPrime <- elements $ getCertPrimes node
-    let
-      certPrimeSlot = fromIntegral $ fromIntegral (round certPrime) * perasU protocol
-      certStar = getCertStarRound prefChain
-      r = inRound clock protocol
-      vr1a =
-        not voteObeyVR1A
-          || round certPrime == r - 1
-            && seenInCertificateRound
-              (fromIntegral (perasU protocol))
-              (fromIntegral (perasΔ protocol))
-              certPrime
-              (certificateFirstSeen node certPrime)
-      vr1b = not voteObeyVR1B || blockSlot == 0 || blockSlot <= certPrimeSlot && block `elem` (hash <$> prefChain)
-      vr2a = not voteObeyVR2A || fromIntegral r >= fromIntegral (round certPrime) + perasR protocol
-      vr2b = not voteObeyVR2B || r > certStar && fromIntegral (r - certStar) `mod` perasK protocol == 0
-      vr3 = not voteObeyVR3 || fromIntegral blockSlot + perasLmax protocol >= fromIntegral clock
+    certPrime <- genCertPrime node
+    let r = inRound clock protocol
     vr <- if voteCurrent then pure r else genRoundNumber gc node
     let genOne party =
           let party' = mkParty party mempty mempty
               pm = fromRight undefined . runIdentity $ createMembershipProof vr (Set.singleton party')
            in fromRight undefined . runIdentity $ createSignedVote party' vr block pm 1
     pure $
-      if (vr1a && vr1b || vr2a && vr2b) && vr3
+      if obeysVotingRules gc node prefChain certPrime (block, blockSlot)
         then genOne <$> parties
         else mempty
 
@@ -256,14 +284,16 @@ genPrefChain MkGenConstraints{blockWeightiest} NodeModel{allChains, allSeenCerts
 
 getCertPrimes :: NodeModel -> [Certificate]
 getCertPrimes NodeModel{allSeenCerts} =
-  let certRound = maximum $ round <$> allSeenCerts
-   in filter ((== certRound) . round) allSeenCerts
+  filter ((== fmap round (latestCert allSeenCerts)) . Just . round) allSeenCerts
 
-getCertStarRound :: Chain -> RoundNumber
-getCertStarRound prefChain =
-  case certificate <$> dropWhile (isNothing . certificate) prefChain of
-    Just cert : _ -> round cert
-    _ -> 0
+genCertPrime :: NodeModel -> Gen (Maybe Certificate)
+genCertPrime node =
+  case getCertPrimes node of
+    [] -> pure Nothing
+    certPrimes -> Just <$> elements certPrimes
+
+getCertStarRound :: Chain -> Maybe RoundNumber
+getCertStarRound = fmap round . latestCert . certsFromChain
 
 genCertForBlock :: GenConstraints -> NodeModel -> Chain -> Gen (Maybe Certificate)
 genCertForBlock MkGenConstraints{certObeyRound, certObeyAge, certObeyStar, certObeyPrime} node@NodeModel{clock, protocol, allSeenCerts} prefChain =
@@ -283,7 +313,7 @@ genCertForBlock MkGenConstraints{certObeyRound, certObeyAge, certObeyStar, certO
       | otherwise = True
     newer :: Certificate -> Bool
     newer cert
-      | certObeyStar = round cert > certStar
+      | certObeyStar = all (round cert >) certStar
       | otherwise = True
     candidates =
       filter
@@ -311,10 +341,10 @@ genRoundNumber _ NodeModel{clock, protocol} =
   MkRoundNumber <$> chooseInteger (1, getRoundNumber $ inRound clock protocol)
 
 genPartyId :: GenConstraints -> NodeModel -> Gen PartyId
-genPartyId MkGenConstraints{twoParties} NodeModel{protocol = MkPerasParams{perasτ}} =
+genPartyId MkGenConstraints{twoParties} NodeModel{protocol} =
   if twoParties
     then pure otherId
-    else choose (sutId, sutId + 4 * perasτ `div` 3)
+    else elements $ sutId : otherVoters protocol
 
 genSlotLeadership :: Double -> SlotNumber -> Gen [SlotNumber]
 genSlotLeadership fraction limit =

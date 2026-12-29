@@ -54,6 +54,7 @@ import Peras.Conformance.Model (
   checkVotingRules,
   initialModelState,
   newQuora,
+  otherId,
   pref,
   sutId,
   transition,
@@ -70,12 +71,13 @@ import Peras.Numbering (
  )
 import Peras.Prototype.Crypto (mkParty)
 import Peras.Prototype.Trace qualified as Trace
-import Peras.Prototype.Types (inRound, newRound)
+import Peras.Prototype.Types (hashTip, inRound, newRound)
 import Test.QuickCheck (
   Arbitrary (arbitrary),
   choose,
   elements,
   frequency,
+  oneof,
   suchThat,
   tabulate,
  )
@@ -290,8 +292,18 @@ instance StateModel NetworkModel where
     genBadChain = do
       elements allChains `suchThat` (not . null)
         >>= \case
-          block : rest -> (: rest) <$> genMutatedBlock gen block
+          chain@(block : rest) ->
+            oneof
+              [ (: rest) <$> genMutatedBlock gen block
+              , (: chain) <$> genOverweightBlock chain
+              ]
           _ -> error "Impossible."
+    -- A block whose certificate claims a larger boost than it is entitled to.
+    genOverweightBlock chain = do
+      certified <- hash <$> elements (concat allChains)
+      extra <- choose (1, 50)
+      let cert = MkCertificate (max 1 r) certified (fromInteger $ perasB protocol + extra)
+      MkBlock clock otherId (hashTip chain) (Just cert) <$> arbitrary <*> arbitrary <*> arbitrary
     r = inRound clock protocol
 
   shrinkAction _ _ Initial{} = []
@@ -350,7 +362,7 @@ monitorCerts :: Monad m => NetworkModel -> NetworkModel -> PostconditionM m ()
 monitorCerts NetworkModel{nodeModel = s} NetworkModel{nodeModel = s'} =
   do
     monitorPost $ tabulate "Certs found or created during fetching (max one per round)" [show $ on (-) (length . allSeenCerts) s' s]
-    unless (null $ newQuora (fromIntegral (perasB (protocol s))) (fromIntegral (perasτ (protocol s))) (allSeenCerts s) (allVotes s')) $
+    unless (null $ newQuora (Model.voteWeight (protocol s)) (fromIntegral (perasB (protocol s))) (fromIntegral (perasτ (protocol s))) (allSeenCerts s) (allVotes s')) $
       monitorPost $
         tabulate "New quorum" [show (fromIntegral (perasτ (protocol s)) :: Integer)]
     monitorPost $ tabulate "Certs on preferred chain (cumulative)" [show $ length $ filter (isJust . certificate) $ pref s']

@@ -12,6 +12,7 @@ module Peras.Block where
 import Numeric.Natural (Natural)
 import Peras.Crypto (Hash (MkHash), Hashable (hash), LeadershipProof, Signature (bytesS), VerificationKey, emptyBS)
 import Peras.Numbering (RoundNumber, SlotNumber)
+import Peras.Util (comparing, maximumBy)
 
 import GHC.Generics (Generic)
 import Peras.Crypto (Hash (..), Hashable (..))
@@ -53,6 +54,11 @@ data Certificate = MkCertificate
   deriving (Generic)
 
 type Payload = [Tx]
+
+latestCert :: [Certificate] -> Maybe Certificate
+latestCert [] = Nothing
+latestCert (c : cs) =
+  Just (maximumBy c (comparing (\r -> round r)) cs)
 
 instance Eq Certificate where
   x == y =

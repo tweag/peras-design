@@ -186,11 +186,11 @@ An `Initialization` request resets the state of the node. Typically, it looks so
 ```json
 {
   "tag":"Initialize",
-  "parameters":{"A":200,"B":10,"K":1,"L":1,"Lmax":200,"R":1,"T":0,"U":5,"Δ":0,"τ":1},
+  "parameters":{"A":200,"B":10,"K":1,"L":1,"Lmax":200,"R":1,"T":0,"U":5,"Rboot":1,"weights":[],"Δ":0,"τ":1},
   "party":{"pid":1,"pkey":"0000000000000002710"},
   "slotNumber":1,
   "chainsSeen":[[]],
-  "certsSeen":[{"blockRef":"","round":0}],
+  "certsSeen":[],
   "votesSeen":[]
 }
 ```
@@ -317,6 +317,7 @@ An optional `Stopped` response is allowed.
 |------------|---------|--------------------------------------------------------------------|
 | `round`    | integer | The voting round being certified.                                  |
 | `blockRef` | string  | Hexadecimal bytes of the `signature` of the block being voted for. |
+| `weight`   | integer | The boost, which has to be the parameter $B$. A chain with any other weight is invalid. |
 
 
 ### `Initialize` object
@@ -366,7 +367,9 @@ An optional `Stopped` response is allowed.
 | `T` | integer | The Peras $T$ parameter.   |
 | `U` | integer | The Peras $U$ parameter.   |
 | `Δ` | integer | The network $Δ$ parameter. |
-| `τ` | integer | The Peras $τ$ parameter.   |
+| `τ` | integer | The voting weight needed for a quorum. |
+| `Rboot` | integer or `null` | The bootstrap round, if any. Without it, nobody votes until there is a certificate. |
+| `weights` | array of `[party, weight]` | The voting weight of parties, 1 for a party that is not listed. Optional. |
 
 
 ### `Party` object
