@@ -91,7 +91,7 @@ $ peras-app --in-file example-input.yaml --out-file example-output.json --trace-
 
 $ head example-trace.jsonarray 
 
-{"parameters":{"A":200,"B":10,"K":17,"L":10,"R":10,"T":15,"U":20,"Δ":0,"τ":3},"tag":"Protocol"}
+{"parameters":{"A":200,"B":10,"K":17,"L":10,"Lmax":200,"R":10,"T":15,"U":20,"Δ":0,"τ":3},"tag":"Protocol"}
 {"roundNumber":0,"slot":1,"tag":"Tick"}
 {"newChains":[],"newVotes":[],"partyId":1,"tag":"NewChainAndVotes"}
 {"newChains":[],"newVotes":[],"partyId":2,"tag":"NewChainAndVotes"}

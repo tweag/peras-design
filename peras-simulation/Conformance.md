@@ -186,7 +186,7 @@ An `Initialization` request resets the state of the node. Typically, it looks so
 ```json
 {
   "tag":"Initialize",
-  "parameters":{"A":200,"B":10,"K":1,"L":1,"R":1,"T":0,"U":5,"Δ":0,"τ":1},
+  "parameters":{"A":200,"B":10,"K":1,"L":1,"Lmax":200,"R":1,"T":0,"U":5,"Δ":0,"τ":1},
   "party":{"pid":1,"pkey":"0000000000000002710"},
   "slotNumber":1,
   "chainsSeen":[[]],
@@ -361,6 +361,7 @@ An optional `Stopped` response is allowed.
 | `B` | integer | The Peras $B$ parameter.   |
 | `K` | integer | The Peras $K$ parameter.   |
 | `L` | integer | The Peras $L$ parameter.   |
+| `Lmax` | integer | The maximum age of a block to vote for, in slots. |
 | `R` | integer | The Peras $R$ parameter.   |
 | `T` | integer | The Peras $T$ parameter.   |
 | `U` | integer | The Peras $U$ parameter.   |

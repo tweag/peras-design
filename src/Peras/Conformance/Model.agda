@@ -252,10 +252,15 @@ private
   mod : ℕ → (n : ℕ) → @0 ⦃ NonZero n ⦄ → ℕ
   mod a b ⦃ prf ⦄ = _%_ a b ⦃ uneraseNonZero prf ⦄
 
+votingChain : NodeModel → Chain
+votingChain s =
+  filter (λ {b → (getSlotNumber (slotNumber b)) + (perasL (protocol s)) < (getSlotNumber (clock s))})
+    (pref s)
+
+{-# COMPILE AGDA2HS votingChain #-}
+
 votingBlockHash : NodeModel → Hash Block
-votingBlockHash s =
-  tipHash ∘ filter (λ {b → (getSlotNumber (slotNumber b)) + (perasL (protocol s)) <= (getSlotNumber (clock s))})
-    $ pref s
+votingBlockHash s = tipHash (votingChain s)
 
 {-# COMPILE AGDA2HS votingBlockHash #-}
 
@@ -425,15 +430,29 @@ vr2B s = decP
 
 {-# COMPILE AGDA2HS vr2B #-}
 
+Vr3 : NodeModel → Set
+Vr3 s =
+  (getSlotNumber (clock s) ≥ perasL (protocol s))
+    × (getSlotNumber (lastSlot (votingChain s)) + perasLmax (protocol s) ≥ getSlotNumber (clock s))
+
+vr3 : (s : NodeModel) → Dec (Vr3 s)
+vr3 s = decP
+  (ge (getSlotNumber (clock s)) (perasL (protocol s)))
+  (ge (getSlotNumber (lastSlot (votingChain s)) + perasLmax (protocol s)) (getSlotNumber (clock s)))
+
+{-# COMPILE AGDA2HS vr3 #-}
+
 CheckVotingRules : NodeModel → Set
-CheckVotingRules s = Either (Vr1A s × Vr1B s) (Vr2A s × Vr2B s)
+CheckVotingRules s = Either (Vr1A s × Vr1B s) (Vr2A s × Vr2B s) × Vr3 s
 
 opaque
   checkVotingRules : (s : NodeModel) → Dec (CheckVotingRules s)
   checkVotingRules s =
-    decS
-      (decP (vr1A s) (vr1B s))
-      (decP (vr2A s) (vr2B s))
+    decP
+      (decS
+        (decP (vr1A s) (vr1B s))
+        (decP (vr2A s) (vr2B s)))
+      (vr3 s)
 
 {-# COMPILE AGDA2HS checkVotingRules #-}
 

@@ -85,6 +85,7 @@ module _ ⦃ postulates : Postulates ⦄
         ; K = perasK testParams
         ; R = perasR testParams
         ; L = perasL testParams
+        ; Lmax = perasLmax testParams
         ; A = perasA testParams
         ; τ = perasτ testParams
         ; B = perasB testParams

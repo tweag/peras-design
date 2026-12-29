@@ -12,6 +12,7 @@ import Peras.Arbitraries (generateWith)
 import Peras.Block (Block (..), Certificate (..))
 import qualified Peras.Conformance.Model as Model
 import Peras.Crypto (hash)
+import qualified Peras.Prototype.BlockSelection as Selection (selectBlock)
 import Peras.Prototype.Crypto (mkParty)
 import Peras.Prototype.Diffusion (allPendingVotes, defaultDiffuser, diffuseVote)
 import Peras.Prototype.Types (PerasParams (..), PerasState (..), initialPerasState)
@@ -29,15 +30,17 @@ spec = do
           , perasR = 100
           , perasK = 100
           , perasL = 30
+          , perasLmax = 200
           , perasτ = 75
           , perasB = 100
           , perasΔ = 5
           }
       roundNumber = 430
       slotNumber = fromInteger $ fromIntegral roundNumber * perasU
-      someChain = arbitrary `generateWith` 42
+      someChain = [block{slotNumber = youngEnough} | block <- arbitrary `generateWith` 42]
+      youngEnough = slotNumber - 200
       someCertificate = (arbitrary `generateWith` 42){round = roundNumber - 1, blockRef = hash (head someChain)}
-      someBlock = (arbitrary `generateWith` 12){parentBlock = blockRef someCertificate}
+      someBlock = (arbitrary `generateWith` 12){parentBlock = blockRef someCertificate, slotNumber = youngEnough}
       selectBlock _ _ _ _ = pure $ Right $ Just (someBlock, 1)
       committeeMember = mkParty (arbitrary `generateWith` 42) [] [roundNumber]
       nonCommitteeMember = mkParty (arbitrary `generateWith` 42) [] []
@@ -77,6 +80,34 @@ spec = do
     checkReceipt "rejects certificates without a receipt timestamp" Nothing False
     it "accepts the genesis certificate seen at slot zero" $
       Model.vr1A Model.initialModelState{Model.clock = 5} `shouldBe` True
+
+  describe "VR-3 block age" $ do
+    let checkAge label age expected = it label $ do
+          let block = (head someChain){slotNumber = slotNumber - age}
+              chain = [block]
+              cert = someCertificate{blockRef = hash block}
+              seen = [(cert, certRoundStart)]
+              model =
+                Model.initialModelState
+                  { Model.clock = slotNumber
+                  , Model.protocol = params
+                  , Model.allChains = [chain]
+                  , Model.allSeenCerts = [cert]
+                  , Model.certSeenSlots = seen
+                  }
+          (Model.vr1A model && Model.vr1B model) `shouldBe` (age > 30)
+          Model.checkVotingRules model `shouldBe` expected
+          perasState <-
+            newTVarIO
+              steadyState{chainPref = chain, chains = Set.singleton chain, certPrime = cert, certs = Map.fromList seen}
+          diffuser <- newTVarIO $ defaultDiffuser 0
+          result <- voting nullTracer params committeeMember perasState slotNumber (Selection.selectBlock nullTracer) (diffuseVote diffuser)
+          result `shouldBe` Right ()
+          length . allPendingVotes <$> readTVarIO diffuser `shouldReturn` (if expected then 1 else 0)
+    checkAge "does not vote for a block that is L slots old" 30 False
+    checkAge "votes for a block that is more than L slots old" 31 True
+    checkAge "votes for a block that is Lmax slots old" 200 True
+    checkAge "does not vote for a block that is more than Lmax slots old" 201 False
 
   {- FIXME: Needs a better generator.
     it "votes on selectBlock's block given party is committee member" $ do

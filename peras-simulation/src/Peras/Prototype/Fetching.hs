@@ -136,8 +136,8 @@ extractNewCertificates certs =
 chainWeight :: Set Certificate -> Chain -> Integer
 chainWeight certs blocks =
   let
-    -- A block receives at most one boost, even across certification rounds.
-    certifiedWeights = Map.fromListWith max [(blockRef cert, Block.weight cert) | cert <- toList certs]
+    -- The boosts of a block certified in several rounds add up.
+    certifiedWeights = Map.fromListWith (+) [(blockRef cert, Block.weight cert) | cert <- toList certs]
     certificateBoost block = Map.findWithDefault 0 (hash block) certifiedWeights
    in
     fromIntegral (length blocks) + sum (fromIntegral . certificateBoost <$> blocks)

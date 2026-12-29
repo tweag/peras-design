@@ -14,6 +14,7 @@ record Params : Set where
         K : ℕ
         R : ℕ
         L : ℕ
+        Lmax : ℕ
         A : ℕ
         τ : ℕ
         B : ℕ
@@ -33,7 +34,14 @@ The length of a cooldown period (in voting rounds). This needs to be large enoug
 Chain-ignorance period
 
 #### L
-Cutoff window (in slots) which is ignored to select block to vote for in a round
+Cutoff window (in slots) which is ignored to select block to vote for in a round.
+A block can only be voted for if it is more than L slots old at the start of the round.
+
+#### Lmax
+The maximum age (in slots) of a block that can be voted for, at the start of the
+round. It bounds how old a block can be when it is certified, which is needed to
+validate certificates while syncing. The implementation derives it from the
+security parameter and the active slot coefficient (k/f).
 
 #### A
 Max age for including a certificate

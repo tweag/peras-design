@@ -2,6 +2,7 @@ module Peras.Prototype.FetchingSpec where
 
 import Control.Concurrent.Class.MonadSTM (newTVarIO, readTVarIO)
 import Control.Tracer (nullTracer)
+import Data.List (nub)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
 import Peras.Arbitraries (generateWith)
@@ -9,12 +10,13 @@ import Peras.Block (Block (certificate), Certificate (..))
 import qualified Peras.Chain as Vote
 import qualified Peras.Conformance.Model as Model
 import Peras.Crypto (hash)
+import Peras.Numbering (RoundNumber)
 import Peras.Prototype.Crypto (mkParty)
 import Peras.Prototype.Fetching (chainWeight, fetching)
 import Peras.Prototype.Types (PerasParams (..), PerasState (..), genesisCert, initialPerasState)
 import Test.Hspec (Spec, describe, it, shouldBe, shouldReturn)
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (arbitrary)
+import Test.QuickCheck (Gen, NonEmptyList (NonEmpty), arbitrary, checkCoverage, chooseInteger, cover, elements, forAll)
 
 spec :: Spec
 spec = do
@@ -26,10 +28,10 @@ spec = do
   describe "Certificate weights" $ do
     it "counts blocks without certificates" $
       chainWeight Set.empty [block, otherBlock] `shouldBe` 2
-    it "uses the largest weight once per certified block and ignores unrelated certificates" $ do
-      let certs' = [cert, heavierCert, unrelatedCert, heavierCert]
-      chainWeight (Set.fromList certs') [block] `shouldBe` 20
-      Model.chainWeight certs' [block] `shouldBe` 20
+    it "adds up the weights of all certificates for a block and ignores unrelated certificates" $ do
+      let certs' = [cert, heavierCert, unrelatedCert]
+      chainWeight (Set.fromList certs') [block] `shouldBe` 27
+      Model.chainWeight certs' [block] `shouldBe` 27
     it "does not add a boost for a zero-weight certificate" $
       chainWeight (Set.singleton cert{weight = 0}) [block] `shouldBe` 1
     it "includes weight in certificate equality and ordering" $ do
@@ -40,8 +42,11 @@ spec = do
     it "uses the same zero-weight genesis in both models" $ do
       genesisCert `shouldBe` Model.genesisCert
       weight genesisCert `shouldBe` 0
-    prop "prototype and conformance chain weights agree" $ \certs' blocks ->
-      chainWeight (Set.fromList certs') blocks == fromIntegral (Model.chainWeight certs' blocks)
+    prop "prototype and conformance chain weights agree" $ \(NonEmpty blocks) rounds ->
+      -- Certify blocks of the chain: arbitrary certificates would match none.
+      forAll (nub <$> traverse (certifyOneOf blocks) rounds) $ \certs' ->
+        checkCoverage . cover 30 (length (nub $ blockRef <$> certs') < length certs') "block with several certificates" $
+          chainWeight (Set.fromList certs') blocks == fromIntegral (Model.chainWeight certs' blocks)
     mapM_ (checkParameter block) [0, 7, 23]
 
   describe "Certificate first-seen times" $ do
@@ -63,6 +68,9 @@ spec = do
           updated = Model.addVote' model vote
           expected = MkCertificate 1 (hash block) (fromIntegral (perasB Model.testParams))
       Model.certificateFirstSeen updated expected `shouldBe` Just 7
+
+certifyOneOf :: [Block] -> RoundNumber -> Gen Certificate
+certifyOneOf blocks r = MkCertificate r . hash <$> elements blocks <*> (fromInteger <$> chooseInteger (0, 20))
 
 checkParameter :: Block -> Integer -> Spec
 checkParameter block boost =

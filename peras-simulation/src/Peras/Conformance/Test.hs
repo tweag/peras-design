@@ -32,7 +32,8 @@ import Peras.Conformance.Generators (
     voteObeyVR1A,
     voteObeyVR1B,
     voteObeyVR2A,
-    voteObeyVR2B
+    voteObeyVR2B,
+    voteObeyVR3
   ),
   actionsSizeScaling,
   genCommitteeMembership,
@@ -199,13 +200,14 @@ instance Pretty Trace.PerasLog where
     Trace.SelectedBlock{block} -> hang "SelectedBlock:" 2 $ pPrint block
     Trace.NoBlockSelected{} -> "NoBlockSelected"
     Trace.ForgingLogic{} -> "ForgingLogic"
-    Trace.VotingLogic{vr1a, vr1b, vr2a, vr2b} ->
+    Trace.VotingLogic{vr1a, vr1b, vr2a, vr2b, vr3} ->
       hang "VotingLogic:" 2 $
         vcat
           [ "VR-1A =" <+> pPrint vr1a
           , "VR-1B =" <+> pPrint vr1b
           , "VR-2A =" <+> pPrint vr2a
           , "VR-2B =" <+> pPrint vr2b
+          , "VR-3 =" <+> pPrint vr3
           ]
     Trace.DiffuseChain{chain} ->
       hang "DiffuseChain:" 2 $ pPrint chain
@@ -320,11 +322,13 @@ nextVotingState s v gen =
     && (selectionObeyChain gen && selectionObeyAge gen) `implies` (votingBlockHash s == blockHash v)
 
 checkVotingRules' :: GenConstraints -> NodeModel -> Bool
-checkVotingRules' MkGenConstraints{voteObeyVR1A, voteObeyVR1B, voteObeyVR2A, voteObeyVR2B} s' =
-  voteObeyVR1A `implies` Model.vr1A s
-    && voteObeyVR1B `implies` Model.vr1B s
-    || voteObeyVR2A `implies` Model.vr2A s
-      && voteObeyVR2B `implies` Model.vr2B s
+checkVotingRules' MkGenConstraints{voteObeyVR1A, voteObeyVR1B, voteObeyVR2A, voteObeyVR2B, voteObeyVR3} s' =
+  ( voteObeyVR1A `implies` Model.vr1A s
+      && voteObeyVR1B `implies` Model.vr1B s
+      || voteObeyVR2A `implies` Model.vr2A s
+        && voteObeyVR2B `implies` Model.vr2B s
+  )
+    && voteObeyVR3 `implies` Model.vr3 s
  where
   s = backoff s'
 
@@ -361,7 +365,7 @@ monitorVoting net@NetworkModel{nodeModel = s@NodeModel{clock, protocol}} a =
     when (newRound (clock + 1) protocol) $
       do
         monitorPost $ tabulate "Committee member" [show $ snd (sortition net) r | let r = inRound (clock + 1) protocol]
-        monitorPost $ tabulate "VR-1A/1B/2A/2B" [init . tail $ show (Model.vr1A s', Model.vr1B s', Model.vr2A s', Model.vr2B s')]
+        monitorPost $ tabulate "VR-1A/1B/2A/2B/3" [init . tail $ show (Model.vr1A s', Model.vr1B s', Model.vr2A s', Model.vr2B s', Model.vr3 s')]
         monitorPost $ tabulate "Voting rules" [show $ checkVotingRules s']
         monitorPost $ tabulate "Does vote" [show $ maybe 0 (length . snd . fst) $ transition (sortition net) s Tick]
         monitorPost $ tabulate "Rounds (cumulative, rounded down)" [show $ (* 1) . (`div` 1) . (`div` perasU protocol) $ fromIntegral clock]

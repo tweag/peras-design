@@ -34,7 +34,7 @@ voting ::
   BlockSelection m ->
   DiffuseVote m ->
   m (PerasResult ())
-voting tracer params@MkPerasParams{perasR, perasK, perasU, perasΔ} party perasState slotNumber blockSelection diffuseVote =
+voting tracer params@MkPerasParams{perasR, perasK, perasU, perasLmax, perasΔ} party perasState slotNumber blockSelection diffuseVote =
   if newRound slotNumber params
     then runExceptT $ do
       MkPerasState{..} <- lift $ readTVarIO perasState
@@ -62,9 +62,12 @@ voting tracer params@MkPerasParams{perasR, perasK, perasU, perasΔ} party perasS
               vr2b =
                 roundNumber > round certStar -- eliminates c = 0
                   && fromIntegral roundNumber `mod` perasK == fromIntegral (round certStar) `mod` perasK -- some muliple of K
-            lift $ traceWith tracer $ VotingLogic (pid party) vr1a vr1b vr2a vr2b
+              MkBlock{slotNumber = blockSlot} = block
+              -- (VR-3) B is not too old. Block selection checks that it is old enough.
+              vr3 = fromIntegral blockSlot + perasLmax >= fromIntegral slotNumber
+            lift $ traceWith tracer $ VotingLogic (pid party) vr1a vr1b vr2a vr2b vr3
             -- then create a vote v = (r, P, h, π, σ)
-            when (vr1a && vr1b || vr2a && vr2b) $
+            when ((vr1a && vr1b || vr2a && vr2b) && vr3) $
               do
                 proofM <- ExceptT $ createMembershipProof roundNumber (Set.singleton party)
                 -- h is the hash of B,

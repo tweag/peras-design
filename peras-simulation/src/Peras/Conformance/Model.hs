@@ -15,7 +15,7 @@ import Control.Monad (guard)
 import Numeric.Natural (Natural)
 import Peras.Block (Block (MkBlock, bodyHash, certificate, creatorId, leadershipProof, parentBlock, signature, slotNumber), Certificate (MkCertificate, blockRef, round, weight), PartyId, tipHash)
 import Peras.Chain (Chain, Vote (MkVote, blockHash, votingRound), certsFromChain, insertCert, lastSlot, seenInCertificateRound)
-import Peras.Conformance.Params (PerasParams (MkPerasParams, perasA, perasB, perasK, perasL, perasR, perasU, perasΔ, perasτ), defaultPerasParams)
+import Peras.Conformance.Params (PerasParams (MkPerasParams, perasA, perasB, perasK, perasL, perasLmax, perasR, perasU, perasΔ, perasτ), defaultPerasParams)
 import Peras.Crypto (Hash (MkHash), Hashable (hash), emptyBS)
 import Peras.Foreign (checkLeadershipProof, checkSignedBlock, checkSignedVote, createLeadershipProof, createMembershipProof, createSignedBlock, createSignedVote, mkParty)
 import Peras.Numbering (RoundNumber (getRoundNumber), SlotNumber (getSlotNumber), nextRound, nextSlot, slotInRound, slotToRound)
@@ -164,6 +164,7 @@ testParams =
     1
     1
     1
+    (perasLmax defaultPerasParams)
     1
     (perasB defaultPerasParams)
     0
@@ -190,16 +191,18 @@ extends h cert chain =
     then True
     else any (chainExtends h cert) chain
 
+votingChain :: NodeModel -> Chain
+votingChain s =
+  filter
+    ( \case
+        b ->
+          getSlotNumber (slotNumber b) + perasL (protocol s)
+            < getSlotNumber (clock s)
+    )
+    (pref s)
+
 votingBlockHash :: NodeModel -> Hash Block
-votingBlockHash s =
-  tipHash
-    . filter
-      ( \case
-          b ->
-            getSlotNumber (slotNumber b) + perasL (protocol s)
-              <= getSlotNumber (clock s)
-      )
-    $ pref s
+votingBlockHash s = tipHash (votingChain s)
 
 addChain' :: NodeModel -> Chain -> NodeModel
 addChain' s c =
@@ -363,9 +366,20 @@ vr2B s =
         )
     )
 
+vr3 :: NodeModel -> Bool
+vr3 s =
+  decP
+    (ge (getSlotNumber (clock s)) (perasL (protocol s)))
+    ( ge
+        (getSlotNumber (lastSlot (votingChain s)) + perasLmax (protocol s))
+        (getSlotNumber (clock s))
+    )
+
 checkVotingRules :: NodeModel -> Bool
 checkVotingRules s =
-  decS (decP (vr1A s) (vr1B s)) (decP (vr2A s) (vr2B s))
+  decP
+    (decS (decP (vr1A s) (vr1B s)) (decP (vr2A s) (vr2B s)))
+    (vr3 s)
 
 checkVoteFromSut :: Vote -> Bool
 checkVoteFromSut (MkVote _ c _ _ _) = c == sutId

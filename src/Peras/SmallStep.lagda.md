@@ -266,13 +266,14 @@ cool-down phase.
 
 #### BlockSelection
 
-Block selection is to decide on which block to vote for.
+Block selection is to decide on which block to vote for: the newest block on the
+preferred chain that is more than `L` slots old.
 ```agda
-    BlockSelection' : SlotNumber → Chain → Hash Block
-    BlockSelection' (MkSlotNumber s) = tipHash ∘ filter (λ {b → (slotNumber' b) + L <= s})
+    VotingChain : SlotNumber → T → Chain
+    VotingChain (MkSlotNumber s) = filter (λ {b → (slotNumber' b) + L < s}) ∘ preferredChain
 
     BlockSelection : SlotNumber → T → Hash Block
-    BlockSelection s = BlockSelection' s ∘ preferredChain
+    BlockSelection s = tipHash ∘ VotingChain s
 ```
 #### Voting rules
 
@@ -323,13 +324,23 @@ VR-2: Both VR-2A and VR-2B hold
         VotingRule-2A r t
       × VotingRule-2B r t
 ```
-If either VR-1A and VR-1B or VR-2A and VR-2B hold, voting is expected
+VR-3: The selected block is at most `Lmax` slots old. The genesis block counts as a
+block of slot 0, and no vote is possible in the first `L` slots.
+```agda
+    VotingRule-3 : SlotNumber → T → Set
+    VotingRule-3 s t =
+        getSlotNumber s ≥ L
+      × getSlotNumber (lastSlot (VotingChain s t)) + Lmax ≥ getSlotNumber s
+```
+If either VR-1A and VR-1B or VR-2A and VR-2B hold, and VR-3 holds as well, voting
+is expected
 ```agda
     VotingRule : SlotNumber → T → Set
     VotingRule s t =
-      Either
-        (VotingRule-1 s t)
-        (VotingRule-2 (v-round s) t)
+        Either
+          (VotingRule-1 s t)
+          (VotingRule-2 (v-round s) t)
+      × VotingRule-3 s t
 ```
 ### State
 

@@ -203,7 +203,9 @@ module _ ⦃ _ : Hashable Block ⦄
 
 ### Chain weight
 
-Each block contributes one plus the largest weight of any certificate for that block.
+Each block contributes one plus the weights of all certificates for that block. A
+block can have several certificates, from different rounds, for example when no
+new block was old enough to vote for in the later round.
 
 ```agda
   weight : Chain → List Certificate → Nat

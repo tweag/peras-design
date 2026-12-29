@@ -85,6 +85,8 @@ data GenConstraints
     , voteObeyVR2A :: Bool
     -- ^ Obey the VR-2B voting rule.
     , voteObeyVR2B :: Bool
+    -- ^ Obey the VR-3 voting rule.
+    , voteObeyVR3 :: Bool
     -- ^ A certificate is included in a block only if there is no round-2 certificate.
     , certObeyRound :: Bool
     -- ^ A certificate is included in a block only if it has not expired.
@@ -100,15 +102,15 @@ data GenConstraints
 
 -- | Enforce all Peras protocol rules when generating arbitrary instances.
 strictGenConstraints :: GenConstraints
-strictGenConstraints = MkGenConstraints False False False False False False False False False False False False False False False False False
+strictGenConstraints = MkGenConstraints False False False False False False False False False False False False False False False False False False
 
 -- | Do not enforce Peras protocol rules when generating arbitrary instances.
 votingGenConstraints :: GenConstraints
-votingGenConstraints = MkGenConstraints False True True True True True True True False False False False True True True True True
+votingGenConstraints = MkGenConstraints False True True True True True True True False False False False True True True True True True
 
 -- | Do not enforce Peras protocol rules when generating arbitrary instances.
 lenientGenConstraints :: GenConstraints
-lenientGenConstraints = MkGenConstraints False False False False False False False False False False False False False False False False False
+lenientGenConstraints = MkGenConstraints False False False False False False False False False False False False False False False False False False
 
 -- | Generator size scaling for sequence of actions.
 actionsSizeScaling :: Int
@@ -121,6 +123,8 @@ genProtocol MkGenConstraints{twoParties} =
     perasΔ <- chooseInteger (0, 5)
     perasU <- chooseInteger (15 + 3 * perasΔ, 40)
     perasL <- chooseInteger (10, perasU - perasΔ)
+    -- Small values are needed for VR-3 to prevent votes now and then.
+    perasLmax <- (perasL +) <$> frequency [(1, chooseInteger (1, 5)), (3, chooseInteger (100, 200))]
     perasR <- chooseInteger (1, 4)
     let perasA = perasR * perasU
     perasK <- (perasR +) <$> chooseInteger (0, 1)
@@ -136,7 +140,7 @@ genSelection MkGenConstraints{selectionObeyChain, selectionObeyAge} NodeModel{cl
   do
     chain <- if selectionObeyChain then pure prefChain else elements allChains
     if selectionObeyAge
-      then pure $ case dropWhile ((> (fromIntegral clock - perasL protocol)) . fromIntegral . slotNumber) chain of
+      then pure $ case dropWhile ((>= (fromIntegral clock - perasL protocol)) . fromIntegral . slotNumber) chain of
         block : _ -> (hash block, slotNumber block)
         [] -> (genesisHash, 0)
       else elements $ (genesisHash, 0) : fmap (hash &&& slotNumber) chain
@@ -145,7 +149,7 @@ genVote :: GenConstraints -> NodeModel -> Gen (Maybe Vote)
 genVote gc node = genVote' gc node =<< genPartyId gc node
 
 genVote' :: GenConstraints -> NodeModel -> PartyId -> Gen (Maybe Vote)
-genVote' gc@MkGenConstraints{voteCurrent, voteObeyVR1A, voteObeyVR1B, voteObeyVR2A, voteObeyVR2B} node@NodeModel{clock, protocol} party =
+genVote' gc@MkGenConstraints{voteCurrent, voteObeyVR1A, voteObeyVR1B, voteObeyVR2A, voteObeyVR2B, voteObeyVR3} node@NodeModel{clock, protocol} party =
   do
     prefChain <- genPrefChain gc node
     (block, blockSlot) <- genSelection gc node prefChain
@@ -166,9 +170,10 @@ genVote' gc@MkGenConstraints{voteCurrent, voteObeyVR1A, voteObeyVR1B, voteObeyVR
       vr1b = not voteObeyVR1B || blockSlot == 0 || blockSlot <= certPrimeSlot && block `elem` (hash <$> prefChain)
       vr2a = not voteObeyVR2A || fromIntegral r >= fromIntegral (round certPrime) + perasR protocol
       vr2b = not voteObeyVR2B || r > certStar && fromIntegral (r - certStar) `mod` perasK protocol == 0
+      vr3 = not voteObeyVR3 || fromIntegral blockSlot + perasLmax protocol >= fromIntegral clock
     vr <- if voteCurrent then pure r else genRoundNumber gc node
     let pm = fromRight undefined . runIdentity $ createMembershipProof vr (Set.singleton party')
-    if vr1a && vr1b || vr2a && vr2b
+    if (vr1a && vr1b || vr2a && vr2b) && vr3
       then pure . Just . fromRight undefined . runIdentity $ createSignedVote party' vr block pm 1
       else pure Nothing
 
@@ -183,7 +188,7 @@ genVotes gc node@NodeModel{protocol = MkPerasParams{perasτ}} =
     genVotes' gc node [otherId .. totalVoters + otherId - 1]
 
 genVotes' :: GenConstraints -> NodeModel -> [PartyId] -> Gen [Vote]
-genVotes' gc@MkGenConstraints{voteCurrent, voteObeyVR1A, voteObeyVR1B, voteObeyVR2A, voteObeyVR2B} node@NodeModel{clock, protocol} parties =
+genVotes' gc@MkGenConstraints{voteCurrent, voteObeyVR1A, voteObeyVR1B, voteObeyVR2A, voteObeyVR2B, voteObeyVR3} node@NodeModel{clock, protocol} parties =
   do
     prefChain <- genPrefChain gc node
     (block, blockSlot) <- genSelection gc node prefChain
@@ -203,13 +208,14 @@ genVotes' gc@MkGenConstraints{voteCurrent, voteObeyVR1A, voteObeyVR1B, voteObeyV
       vr1b = not voteObeyVR1B || blockSlot == 0 || blockSlot <= certPrimeSlot && block `elem` (hash <$> prefChain)
       vr2a = not voteObeyVR2A || fromIntegral r >= fromIntegral (round certPrime) + perasR protocol
       vr2b = not voteObeyVR2B || r > certStar && fromIntegral (r - certStar) `mod` perasK protocol == 0
+      vr3 = not voteObeyVR3 || fromIntegral blockSlot + perasLmax protocol >= fromIntegral clock
     vr <- if voteCurrent then pure r else genRoundNumber gc node
     let genOne party =
           let party' = mkParty party mempty mempty
               pm = fromRight undefined . runIdentity $ createMembershipProof vr (Set.singleton party')
            in fromRight undefined . runIdentity $ createSignedVote party' vr block pm 1
     pure $
-      if vr1a && vr1b || vr2a && vr2b
+      if (vr1a && vr1b || vr2a && vr2b) && vr3
         then genOne <$> parties
         else mempty
 

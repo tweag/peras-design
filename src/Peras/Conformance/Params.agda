@@ -36,7 +36,9 @@ record PerasParams : Set where
     perasK : ℕ
     -- ^ Length of cool-down period, in rounds
     perasL : ℕ
-    -- ^ Minimum age for voted block, in slots
+    -- ^ Minimum age for voted block, in slots (exclusive)
+    perasLmax : ℕ
+    -- ^ Maximum age for voted block, in slots (inclusive)
     perasτ : ℕ
     -- ^ Quorum size, as a percentage of total expected votes
     perasB : ℕ
@@ -51,7 +53,7 @@ record PerasParams : Set where
 {-# FOREIGN AGDA2HS
 data PerasParams = MkPerasParams{perasU :: Integer,
                                  perasA :: Integer, perasR :: Integer, perasK :: Integer,
-                                 perasL :: Integer, perasτ :: Integer, perasB :: Integer,
+                                 perasL :: Integer, perasLmax :: Integer, perasτ :: Integer, perasB :: Integer,
                                  perasT :: Integer, perasΔ :: Integer}
   deriving (Eq, Generic, Show)
 #-}
@@ -66,6 +68,7 @@ defaultPerasParams =
     ; perasR = 10
     ; perasK = 17
     ; perasL = 10
+    ; perasLmax = 200
     ; perasτ = 3
     ; perasB = 10
     ; perasT = 15
@@ -85,6 +88,7 @@ instance FromJSON PerasParams where
       perasR <- o A..: "R"
       perasK <- o A..: "K"
       perasL <- o A..: "L"
+      perasLmax <- o A..: "Lmax"
       perasτ <- o A..: "τ"
       perasB <- o A..: "B"
       perasT <- o A..: "T"
@@ -99,6 +103,7 @@ instance ToJSON PerasParams where
       , "R" A..= perasR
       , "K" A..= perasK
       , "L" A..= perasL
+      , "Lmax" A..= perasLmax
       , "τ" A..= perasτ
       , "B" A..= perasB
       , "T" A..= perasT
